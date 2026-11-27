@@ -1,0 +1,25 @@
+#pragma once
+
+#include <Arduino.h>
+
+// Nicht in den Preferences. Nach jedem Neustart wieder true,
+// solange Waage, Servo und Summer noch nicht angeschlossen sind.
+extern bool simulate_hw;
+
+void hw_begin();
+void hw_poll();
+void hw_set_simulate(bool enabled);
+
+void hw_valve_limits(int closed_angle, int open_angle);
+void hw_servo_write(int angle);
+int hw_servo_angle();
+
+void hw_buzzer(uint8_t type);
+bool hw_buzzer_active();
+
+long hw_scale_grams(int samples);
+bool hw_scale_present();
+
+void hw_jar_place(int absolute_grams);
+void hw_jar_remove();
+bool hw_jar_present();
