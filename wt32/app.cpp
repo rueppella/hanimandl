@@ -930,10 +930,7 @@ void draw_operate() {
     if (width > 304) {
       width = 304;
     }
-    ui_panel(8, 320, 304, 16, 0x2945);
-    if (width > 0) {
-      ui_panel(8, 320, width, 16, COL_OK);
-    }
+    ui_progress(8, 320, 304, 16, width, 0x2945, COL_OK);
   } else if (hand) {
     snprintf(line, sizeof(line), "W=%d  %s", winkel, tara_hand ? "Tara" : "Manuell");
     ui_text(8, 156, line, 2, COL_DIM);
@@ -962,9 +959,20 @@ void app_setup() {
 
 void app_loop() {
   hw_poll();
+  static uint32_t next_draw = 0;
+  const uint32_t now = millis();
+  if (static_cast<int32_t>(now - next_draw) < 0) {
+    return;
+  }
+  next_draw = now + 50;
+
   hw_valve_limits(winkel_min, winkel_max);
   absolute_g = hw_scale_grams(simulate_hw ? 1 : 2);
-  ui_begin_frame();
+  const uint32_t layout = (static_cast<uint32_t>(page) << 8) ^ (static_cast<uint32_t>(servo_aktiv) << 1) ^
+                          (static_cast<uint32_t>(start_pending) << 2) ^ (static_cast<uint32_t>(slider_field) << 3) ^
+                          (simulate_hw ? 1u << 6 : 0) ^ (static_cast<uint32_t>(auto_aktiv) << 7) ^
+                          (static_cast<uint32_t>(cal_step) << 12) ^ (static_cast<uint32_t>(counter_step) << 16);
+  ui_begin_frame(layout);
 
   if (page == Page::Boot) {
     draw_boot();

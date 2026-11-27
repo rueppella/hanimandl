@@ -6,8 +6,23 @@
 
 namespace {
 
+class PSRAMCanvas : public Arduino_Canvas {
+ public:
+  PSRAMCanvas(int16_t w, int16_t h, Arduino_G* output) : Arduino_Canvas(w, h, output) {}
+
+  bool begin(int32_t speed = GFX_NOT_DEFINED) override {
+    if (psramFound() && _framebuffer == nullptr) {
+      const size_t bytes = static_cast<size_t>(width()) * static_cast<size_t>(height()) * 2;
+      _framebuffer = static_cast<uint16_t*>(ps_malloc(bytes));
+    }
+    return Arduino_Canvas::begin(speed);
+  }
+};
+
 Arduino_ESP32SPI bus(PIN_LCD_DC, PIN_LCD_CS, PIN_LCD_SCLK, PIN_LCD_MOSI, PIN_LCD_MISO);
 Arduino_ST7796 panel(&bus, PIN_LCD_RST, 0, true, SCREEN_W, SCREEN_H);
+PSRAMCanvas canvas(SCREEN_W, SCREEN_H, &panel);
+bool canvas_ok = false;
 
 constexpr uint8_t TOUCH_ADDR = 0x38;
 
@@ -18,18 +33,34 @@ void backlight_on() {
 
 }  // namespace
 
-Arduino_GFX& display_device() { return panel; }
+Arduino_GFX& display_device() {
+  return canvas_ok ? static_cast<Arduino_GFX&>(canvas) : static_cast<Arduino_GFX&>(panel);
+}
 
 void display_begin() {
   backlight_on();
-  panel.begin(40000000);
+  Serial.printf("PSRAM %s, %u Bytes\n", psramFound() ? "da" : "fehlt", ESP.getPsramSize());
+  canvas_ok = canvas.begin(40000000);
   panel.invertDisplay(true);
-  panel.fillScreen(0x1082);
-  panel.setTextColor(0xFFFF);
-  panel.setTextSize(2);
+  if (!canvas_ok) {
+    panel.fillScreen(0x1082);
+    Serial.println("Kein Bildpuffer");
+  } else {
+    Serial.printf("Bildpuffer bereit, PSRAM frei %u\n", ESP.getFreePsram());
+  }
+  display_device().setTextColor(0xFFFF);
+  display_device().setTextSize(2);
   Wire1.begin(PIN_TOUCH_SDA, PIN_TOUCH_SCL);
   Wire1.setClock(400000);
 }
+
+void display_flush() {
+  if (canvas_ok) {
+    canvas.flush();
+  }
+}
+
+bool display_has_buffer() { return canvas_ok; }
 
 bool display_read_touch(TouchState* touch) {
   touch->down = false;

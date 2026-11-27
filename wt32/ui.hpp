@@ -22,7 +22,7 @@ enum UiId : int {
   UI_ROW = 100
 };
 
-void ui_begin_frame();
+void ui_begin_frame(uint32_t layout);
 void ui_end_frame();
 void ui_clear_capture();
 
@@ -31,4 +31,4 @@ bool ui_slider(int id, int x, int y, int w, int h, int* value, int min_value, in
 bool ui_tapped();
 
 void ui_text(int x, int y, const char* text, uint8_t size, uint16_t color);
-void ui_panel(int x, int y, int w, int h, uint16_t color);
+void ui_progress(int x, int y, int w, int h, int filled, uint16_t track, uint16_t bar);
