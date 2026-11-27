@@ -249,11 +249,23 @@ bool hw_jar_present() { return jar_present; }
 
 void hw_poll() {
   const uint32_t now = millis();
-  const float dt = (now - last_poll_ms) / 1000.0f;
+  float dt = (now - last_poll_ms) / 1000.0f;
   last_poll_ms = now;
+  if (dt < 0.0f || dt > 0.25f) {
+    dt = 0.0f;
+  }
   beep_poll();
 
-  // Honigfluss kommt im naechsten Schritt. Hier bleibt das Gewicht stehen,
-  // ausser Glas auflegen / wegnehmen setzt es neu.
-  (void)dt;
+  // Simulierter Honigfluss: nur mit Glas auf der Waage und geoeffnetem Hahn.
+  // Bei vollem Winkel etwa SIM_FLOW_GPS, dazwischen linear.
+  if (simulate_hw && jar_present && valve_open > valve_closed && servo_angle > valve_closed) {
+    float span = static_cast<float>(servo_angle - valve_closed) / static_cast<float>(valve_open - valve_closed);
+    if (span > 1.0f) {
+      span = 1.0f;
+    }
+    sim_grams += SIM_FLOW_GPS * span * dt;
+    if (sim_grams > SIM_WEIGHT_MAX_G) {
+      sim_grams = SIM_WEIGHT_MAX_G;
+    }
+  }
 }
