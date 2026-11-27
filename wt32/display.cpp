@@ -26,17 +26,7 @@ void display_begin() {
   panel.invertDisplay(true);
   panel.fillScreen(0x1082);
   panel.setTextColor(0xFFFF);
-  panel.setTextSize(3);
-  panel.setCursor(16, 40);
-  panel.print("HaniMandl");
-  panel.setCursor(16, 80);
-  panel.print("WT32-SC01");
   panel.setTextSize(2);
-  panel.setCursor(16, 140);
-  panel.print("Display und Touch aktiv");
-  panel.setCursor(16, 170);
-  panel.print("Tippen zeichnet einen Punkt");
-
   Wire1.begin(PIN_TOUCH_SDA, PIN_TOUCH_SCL);
   Wire1.setClock(400000);
 }

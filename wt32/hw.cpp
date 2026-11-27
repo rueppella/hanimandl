@@ -201,6 +201,37 @@ long hw_scale_grams(int samples) {
 
 bool hw_scale_present() { return simulate_hw || scale_present; }
 
+void hw_scale_apply(float factor, long offset) {
+  if (simulate_hw || !scale_present || factor == 0.0f) {
+    return;
+  }
+  scale.set_scale(factor);
+  scale.set_offset(offset);
+}
+
+bool hw_scale_tare() {
+  if (simulate_hw || !scale_present) {
+    return false;
+  }
+  scale.set_scale();
+  scale.tare(10);
+  return true;
+}
+
+bool hw_scale_calibrate(int known_grams, float* factor, long* offset) {
+  if (simulate_hw || !scale_present || known_grams <= 0 || factor == nullptr || offset == nullptr) {
+    return false;
+  }
+  const float raw = scale.get_units(10);
+  if (raw == 0.0f) {
+    return false;
+  }
+  *factor = raw / static_cast<float>(known_grams);
+  scale.set_scale(*factor);
+  *offset = scale.get_offset();
+  return true;
+}
+
 void hw_jar_place(int absolute_grams) {
   if (absolute_grams < 0) {
     absolute_grams = 0;
