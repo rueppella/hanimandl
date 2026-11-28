@@ -30,3 +30,9 @@ desktop.ini
 # Internal development
 Todo-Intern.txt
 
+# Update server: certificates, signing keys, and published images stay on the host
+docker/update/certs/
+docker/update/keys/
+docker/update/firmware/*/**
+!docker/update/firmware/wt32-sc01/.gitkeep
+

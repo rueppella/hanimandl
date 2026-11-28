@@ -1,0 +1,23 @@
+name: hanimandl-update
+
+services:
+  web:
+    image: nginx:1.27-alpine
+    ports:
+      - "443:443"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./entrypoint.sh:/entrypoint.sh:ro
+      - ./firmware:/hanimandl:ro
+      - ./certs/server.crt:/certs/server.crt:ro
+      - ./certs/server.key:/certs/server.key:ro
+      - ./certs/intermediate.crt:/certs/intermediate.crt:ro
+    entrypoint: ["/bin/sh", "/entrypoint.sh"]
+    restart: unless-stopped
+
+  signer:
+    build: ./signer
+    profiles: ["sign"]
+    volumes:
+      - ./firmware:/hanimandl
+    working_dir: /hanimandl
