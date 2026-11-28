@@ -73,7 +73,7 @@ struct ProgressMark {
 };
 
 TextMark texts[48];
-ButtonMark buttons[24];
+ButtonMark buttons[48];
 SliderMark sliders[4];
 ProgressMark progress{};
 int text_count = 0;
@@ -301,7 +301,7 @@ bool ui_button(int id, int x, int y, int w, int h, const char* label, bool selec
         break;
       }
     }
-    if (!known && button_count < 24) {
+    if (!known && button_count < 48) {
       ButtonMark& mark = buttons[button_count++];
       mark = {id, static_cast<int16_t>(x), static_cast<int16_t>(y), static_cast<int16_t>(w), static_cast<int16_t>(h),
               state, true, false, {}};

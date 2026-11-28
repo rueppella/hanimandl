@@ -2,6 +2,7 @@
 
 #include <Preferences.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "config.h"
 #include "display.hpp"
@@ -10,7 +11,7 @@
 
 namespace {
 
-enum class Page { Boot, Hand, Auto, Menu, Tara, Cal, Korrektur, Fuell, AutoSet, Servo, Param, Counter, Trip, Clear };
+enum class Page { Boot, Hand, Auto, Menu, Tara, Cal, Korrektur, Fuell, AutoSet, Servo, Param, Charge, Counter, Trip, Clear };
 
 struct Glass {
   int weight;
@@ -26,6 +27,9 @@ constexpr uint16_t COL_TEXT = 0xFFFF;
 constexpr uint16_t COL_DIM = 0xBDF7;
 constexpr uint16_t COL_AMBER = 0xFD20;
 constexpr uint16_t COL_OK = 0x07E0;
+constexpr uint16_t COL_ALERT = 0xF800;
+constexpr int kChargeLen = 12;
+constexpr int kChargeMax = 8;
 
 const char* kTypes[] = {"DIB", "TOF", "DEE"};
 const int kDefaultWeight[] = {125, 250, 250, 500, 500};
@@ -103,7 +107,55 @@ struct PadState {
   const char* title;
 } pad{};
 
+struct ClosedCharge {
+  char name[kChargeLen + 1];
+  int16_t weight[5];
+  int16_t type[5];
+  int16_t count[5];
+};
+
+enum class ChargeView : uint8_t { Main, Name, Adopt, CloseAsk, DeleteAsk, List, ListDelete };
+
+char charge_name[kChargeLen + 1] = {};
+char pending_name[kChargeLen + 1] = {};
+char name_edit[kChargeLen + 1] = {};
+int name_len = 0;
+bool name_digits = false;
+ClosedCharge closed_charges[kChargeMax] = {};
+int closed_count = 0;
+int closed_pick = -1;
+bool charge_full = false;
+ChargeView charge_view = ChargeView::Main;
+
 int iabs(int value) { return value < 0 ? -value : value; }
+
+int trip_total() {
+  int sum = 0;
+  for (int i = 0; i < 5; ++i) {
+    sum += glasses[i].trip;
+  }
+  return sum;
+}
+
+void clear_trips() {
+  for (int i = 0; i < 5; ++i) {
+    glasses[i].trip = 0;
+  }
+}
+
+void copy_charge_name(char* dest, const char* src) {
+  int n = 0;
+  while (src[n] != '\0' && n < kChargeLen) {
+    const char c = src[n];
+    if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+      dest[n] = c;
+      ++n;
+    } else {
+      break;
+    }
+  }
+  dest[n] = '\0';
+}
 
 void buzz(uint8_t type) {
   if (buzzermode) {
@@ -117,6 +169,18 @@ long make_checksum() {
              oeffnung;
   for (int i = 0; i < 5; ++i) {
     sum += glasses[i].weight + glasses[i].type + glasses[i].tara + glasses[i].trip + glasses[i].count;
+  }
+  for (int i = 0; charge_name[i] != '\0'; ++i) {
+    sum += charge_name[i];
+  }
+  sum += closed_count * 17;
+  for (int c = 0; c < closed_count; ++c) {
+    for (int i = 0; closed_charges[c].name[i] != '\0'; ++i) {
+      sum += closed_charges[c].name[i];
+    }
+    for (int g = 0; g < 5; ++g) {
+      sum += closed_charges[c].weight[g] + closed_charges[c].type[g] + closed_charges[c].count[g];
+    }
   }
   return sum;
 }
@@ -152,6 +216,23 @@ void prefs_load() {
     if (glasses[i].type < 0 || glasses[i].type > 2) {
       glasses[i].type = 0;
     }
+    if (glasses[i].trip < 0) {
+      glasses[i].trip = 0;
+    }
+  }
+  String stored_charge = preferences.getString("charge", "");
+  copy_charge_name(charge_name, stored_charge.c_str());
+  closed_count = static_cast<int>(preferences.getUInt("cnum", 0));
+  if (closed_count < 0 || closed_count > kChargeMax) {
+    closed_count = 0;
+  }
+  for (int c = 0; c < closed_count; ++c) {
+    char key[4];
+    snprintf(key, sizeof(key), "c%d", c);
+    if (preferences.getBytes(key, &closed_charges[c], sizeof(ClosedCharge)) != sizeof(ClosedCharge)) {
+      memset(&closed_charges[c], 0, sizeof(ClosedCharge));
+    }
+    closed_charges[c].name[kChargeLen] = '\0';
   }
   preferences.end();
 
@@ -218,6 +299,13 @@ void prefs_save() {
     snprintf(line, sizeof(line), "Count%d", i);
     preferences.putInt(line, glasses[i].count);
   }
+  preferences.putString("charge", charge_name);
+  preferences.putUInt("cnum", static_cast<uint32_t>(closed_count));
+  for (int c = 0; c < closed_count; ++c) {
+    char key[4];
+    snprintf(key, sizeof(key), "c%d", c);
+    preferences.putBytes(key, &closed_charges[c], sizeof(ClosedCharge));
+  }
   preferences.end();
   checksum = next;
 }
@@ -275,6 +363,8 @@ bool setup_page(Page value) {
 
 void go(Page next, bool commit) {
   pad.open = false;
+  charge_view = ChargeView::Main;
+  name_digits = false;
   if (setup_page(page)) {
     if (commit) {
       prefs_save();
@@ -615,9 +705,9 @@ void draw_boot() {
 
 void draw_menu() {
   const char* names[] = {"Tara", "Kalibrieren", "Korrektur", "Fuellmenge", "Automatik", "Servowinkel",
-                         "Parameter", "Zaehler", "Zaehler Trip", "Speicher loeschen"};
-  for (int i = 0; i < 10; ++i) {
-    if (ui_button(UI_ROW + i, 8, 80 + i * 34, 304, 32, names[i], false)) {
+                         "Parameter", "Charge", "Zaehler", "Zaehler Trip", "Speicher loeschen"};
+  for (int i = 0; i < 11; ++i) {
+    if (ui_button(UI_ROW + i, 8, 68 + i * 32, 304, 30, names[i], false)) {
       Page next = Page::Menu;
       if (i == 0) next = Page::Tara;
       if (i == 1) next = Page::Cal;
@@ -626,21 +716,22 @@ void draw_menu() {
       if (i == 4) next = Page::AutoSet;
       if (i == 5) next = Page::Servo;
       if (i == 6) next = Page::Param;
-      if (i == 7) {
+      if (i == 7) next = Page::Charge;
+      if (i == 8) {
         counter_trip = false;
         next = Page::Counter;
       }
-      if (i == 8) {
+      if (i == 9) {
         counter_trip = true;
         next = Page::Trip;
       }
-      if (i == 9) next = Page::Clear;
+      if (i == 10) next = Page::Clear;
       go(next, false);
       return;
     }
   }
   snprintf(line, sizeof(line), "Simulation: %s", simulate_hw ? "ein" : "aus");
-  if (ui_button(UI_ROW + 10, 8, 80 + 10 * 34, 304, 32, line, simulate_hw)) {
+  if (ui_button(UI_ROW + 11, 8, 68 + 11 * 32, 304, 30, line, simulate_hw)) {
     hw_set_simulate(!simulate_hw);
     if (!simulate_hw) {
       hw_scale_apply(faktor, gewicht_leer);
@@ -853,6 +944,251 @@ void draw_param() {
   }
 }
 
+void name_push(char digit) {
+  if (name_len >= kChargeLen) {
+    return;
+  }
+  name_edit[name_len++] = digit;
+  name_edit[name_len] = '\0';
+}
+
+bool store_closed_charge() {
+  if (trip_total() == 0) {
+    return true;
+  }
+  if (closed_count >= kChargeMax) {
+    return false;
+  }
+  ClosedCharge& slot = closed_charges[closed_count];
+  memset(&slot, 0, sizeof(slot));
+  copy_charge_name(slot.name, charge_name);
+  for (int i = 0; i < 5; ++i) {
+    int pieces = glasses[i].trip;
+    if (pieces > 32767) {
+      pieces = 32767;
+    }
+    slot.weight[i] = static_cast<int16_t>(glasses[i].weight);
+    slot.type[i] = static_cast<int16_t>(glasses[i].type);
+    slot.count[i] = static_cast<int16_t>(pieces);
+  }
+  ++closed_count;
+  return true;
+}
+
+void clear_active_charge() {
+  charge_name[0] = '\0';
+  clear_trips();
+  charge_view = ChargeView::Main;
+}
+
+int closed_pieces(const ClosedCharge& slot) {
+  int sum = 0;
+  for (int i = 0; i < 5; ++i) {
+    sum += slot.count[i];
+  }
+  return sum;
+}
+
+void draw_charge_keys() {
+  ui_text(8, 70, "Chargenname", 2, COL_TEXT);
+  if (name_len == 0) {
+    ui_text(8, 100, "_", 2, COL_DIM);
+  } else {
+    ui_text(8, 100, name_edit, 2, COL_AMBER);
+  }
+
+  const int bw = 40;
+  const int bh = 34;
+  const int gap = 4;
+  const int x0 = 8;
+  const int y0 = 140;
+  if (!name_digits) {
+    const char* letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    for (int i = 0; i < 26; ++i) {
+      const int col = i % 7;
+      const int row = i / 7;
+      char label[2] = {letters[i], '\0'};
+      if (ui_button(400 + i, x0 + col * (bw + gap), y0 + row * (bh + gap), bw, bh, label, false)) {
+        name_push(letters[i]);
+      }
+    }
+    const int row = 3;
+    if (ui_button(460, x0 + 5 * (bw + gap), y0 + row * (bh + gap), bw, bh, "<", false)) {
+      if (name_len > 0) {
+        name_edit[--name_len] = '\0';
+      }
+    }
+    if (ui_button(461, x0 + 6 * (bw + gap), y0 + row * (bh + gap), bw, bh, "12", false)) {
+      name_digits = true;
+    }
+  } else {
+    for (int i = 0; i < 10; ++i) {
+      const int col = i % 5;
+      const int row = i / 5;
+      char label[2] = {static_cast<char>('0' + i), '\0'};
+      if (ui_button(430 + i, x0 + col * (bw + 16), y0 + row * (bh + 8), 48, bh, label, false)) {
+        name_push(label[0]);
+      }
+    }
+    if (ui_button(460, x0, y0 + 2 * (bh + 8), 96, bh, "<", false)) {
+      if (name_len > 0) {
+        name_edit[--name_len] = '\0';
+      }
+    }
+    if (ui_button(461, x0 + 112, y0 + 2 * (bh + 8), 96, bh, "ABC", false)) {
+      name_digits = false;
+    }
+  }
+
+  if (ui_button(UI_PAD_CANCEL, 8, 416, 148, 44, "Abbruch", false)) {
+    charge_view = ChargeView::Main;
+    name_digits = false;
+  }
+  if (ui_button(UI_PAD_OK, 164, 416, 148, 44, "OK", false) && name_len > 0) {
+    copy_charge_name(pending_name, name_edit);
+    name_digits = false;
+    if (trip_total() > 0) {
+      charge_view = ChargeView::Adopt;
+    } else {
+      copy_charge_name(charge_name, pending_name);
+      charge_view = ChargeView::Main;
+    }
+  }
+}
+
+void draw_charge_main() {
+  ui_text(8, 68, "Charge", 2, COL_TEXT);
+  if (charge_name[0] == '\0') {
+    ui_text(8, 96, "keine Charge", 2, COL_ALERT);
+  } else {
+    ui_text(8, 96, charge_name, 2, COL_AMBER);
+  }
+  if (charge_full) {
+    ui_text(170, 100, "Liste voll", 1, COL_ALERT);
+  }
+  for (int i = 0; i < 5; ++i) {
+    const int y = 132 + i * 36;
+    snprintf(line, sizeof(line), "%4dg %s %d", glasses[i].weight, kTypes[glasses[i].type], glasses[i].trip);
+    ui_text(8, y + 8, line, 2, COL_TEXT);
+    if (ui_button(UI_ROW + 20 + i, 210, y, 48, 32, "-", false) && glasses[i].trip > 0) {
+      --glasses[i].trip;
+    }
+    if (ui_button(UI_ROW + 30 + i, 264, y, 48, 32, "+", false) && glasses[i].trip < 9999) {
+      ++glasses[i].trip;
+    }
+  }
+  if (ui_button(UI_ROW + 15, 8, 316, 304, 36, "Abgeschlossen", false)) {
+    closed_pick = -1;
+    charge_view = ChargeView::List;
+  }
+  if (charge_name[0] == '\0') {
+    if (ui_button(UI_ROW + 16, 8, 358, 304, 40, "Name setzen", false)) {
+      name_len = 0;
+      name_edit[0] = '\0';
+      name_digits = false;
+      charge_view = ChargeView::Name;
+    }
+  } else {
+    if (ui_button(UI_ROW + 17, 8, 358, 148, 40, "Beenden", false)) {
+      charge_view = ChargeView::CloseAsk;
+    }
+    if (ui_button(UI_ROW + 18, 164, 358, 148, 40, "Loeschen", false)) {
+      charge_view = ChargeView::DeleteAsk;
+    }
+  }
+  if (ui_button(UI_BACK, 8, 416, 304, 44, "Zurueck", false)) {
+    go(Page::Menu, true);
+  }
+}
+
+void draw_charge() {
+  if (charge_view == ChargeView::Name) {
+    draw_charge_keys();
+  } else if (charge_view == ChargeView::Adopt) {
+    ui_text(8, 80, "Charge setzen", 2, COL_TEXT);
+    snprintf(line, sizeof(line), "%d Stueck gezaehlt", trip_total());
+    ui_text(8, 130, line, 2, COL_TEXT);
+    ui_text(8, 170, pending_name, 2, COL_AMBER);
+    if (ui_button(UI_ROW + 1, 8, 230, 304, 48, "Uebernehmen", false)) {
+      copy_charge_name(charge_name, pending_name);
+      charge_view = ChargeView::Main;
+    }
+    if (ui_button(UI_ROW + 2, 8, 290, 304, 48, "Verwerfen", false)) {
+      copy_charge_name(charge_name, pending_name);
+      clear_trips();
+      charge_view = ChargeView::Main;
+    }
+    if (ui_button(UI_BACK, 8, 416, 304, 44, "Abbruch", false)) {
+      charge_view = ChargeView::Main;
+    }
+  } else if (charge_view == ChargeView::CloseAsk) {
+    ui_text(8, 90, "Charge beenden?", 2, COL_TEXT);
+    ui_text(8, 140, charge_name, 2, COL_AMBER);
+    ui_text(8, 190, "Die Stueckzahlen werden", 1, COL_DIM);
+    ui_text(8, 210, "festgehalten und geleert.", 1, COL_DIM);
+    if (ui_button(UI_OK, 8, 280, 304, 48, "Abschliessen", false)) {
+      if (store_closed_charge()) {
+        clear_active_charge();
+        charge_full = false;
+      } else {
+        charge_full = true;
+        charge_view = ChargeView::Main;
+      }
+    }
+    if (ui_button(UI_BACK, 8, 416, 304, 44, "Zurueck", false)) {
+      charge_view = ChargeView::Main;
+    }
+  } else if (charge_view == ChargeView::DeleteAsk) {
+    ui_text(8, 90, "Charge loeschen?", 2, COL_TEXT);
+    ui_text(8, 140, charge_name, 2, COL_ALERT);
+    ui_text(8, 190, "Name und Stueckzahlen", 1, COL_DIM);
+    ui_text(8, 210, "werden verworfen.", 1, COL_DIM);
+    if (ui_button(UI_RESET, 8, 280, 304, 48, "Loeschen", true)) {
+      clear_active_charge();
+    }
+    if (ui_button(UI_BACK, 8, 416, 304, 44, "Zurueck", false)) {
+      charge_view = ChargeView::Main;
+    }
+  } else if (charge_view == ChargeView::List || charge_view == ChargeView::ListDelete) {
+    ui_text(8, 68, "Abgeschlossen", 2, COL_TEXT);
+    if (closed_count == 0) {
+      ui_text(8, 140, "Keine Eintraege", 2, COL_DIM);
+    }
+    for (int i = 0; i < closed_count; ++i) {
+      snprintf(line, sizeof(line), "%s  %d St", closed_charges[i].name, closed_pieces(closed_charges[i]));
+      if (ui_button(UI_ROW + i, 8, 108 + i * 32, 304, 30, line, i == closed_pick)) {
+        closed_pick = i;
+      }
+    }
+    if (charge_view == ChargeView::ListDelete && closed_pick >= 0 && closed_pick < closed_count) {
+      ui_text(8, 372, "Eintrag loeschen?", 2, COL_ALERT);
+      if (ui_button(UI_RESET, 8, 408, 148, 40, "Loeschen", true)) {
+        for (int i = closed_pick; i < closed_count - 1; ++i) {
+          closed_charges[i] = closed_charges[i + 1];
+        }
+        --closed_count;
+        memset(&closed_charges[closed_count], 0, sizeof(ClosedCharge));
+        closed_pick = -1;
+        charge_full = false;
+        charge_view = ChargeView::List;
+      }
+      if (ui_button(UI_BACK, 164, 408, 148, 40, "Zurueck", false)) {
+        charge_view = ChargeView::List;
+      }
+    } else {
+      if (closed_pick >= 0 && ui_button(UI_RESET, 8, 372, 148, 36, "Loeschen", false)) {
+        charge_view = ChargeView::ListDelete;
+      }
+      if (ui_button(UI_BACK, 164, 372, 148, 36, "Zurueck", false)) {
+        charge_view = ChargeView::Main;
+      }
+    }
+  } else {
+    draw_charge_main();
+  }
+  prefs_save();
+}
+
 void draw_counter() {
   const char* title = counter_trip ? "Zaehler Trip" : "Zaehler";
   ui_text(8, 78, title, 2, COL_TEXT);
@@ -877,22 +1213,22 @@ void draw_counter() {
     ui_text(8, 160, "Summe", 2, COL_TEXT);
     snprintf(line, sizeof(line), "%5.1f kg", sum);
     ui_text(8, 210, line, 3, COL_AMBER);
-  } else {
+  } else if (!counter_trip) {
     ui_text(8, 150, "Zaehler zuruecksetzen?", 2, COL_TEXT);
     if (ui_button(UI_RESET, 8, 220, 304, 44, "Reset", false)) {
       for (int i = 0; i < 5; ++i) {
-        if (counter_trip) {
-          glasses[i].trip = 0;
-        } else {
-          glasses[i].count = 0;
-        }
+        glasses[i].count = 0;
       }
       prefs_save();
       go(Page::Menu, true);
       return;
     }
   }
-  if (counter_step < 3 && ui_button(UI_NEXT, 8, 360, 304, 44, "Weiter", false)) {
+  const int max_step = counter_trip ? 2 : 3;
+  if (counter_step > max_step) {
+    counter_step = max_step;
+  }
+  if (counter_step < max_step && ui_button(UI_NEXT, 8, 360, 304, 44, "Weiter", false)) {
     counter_step++;
   }
   if (ui_button(UI_BACK, 8, 416, 304, 44, "Zurueck", false)) {
@@ -964,6 +1300,13 @@ void draw_operate() {
     tick_auto(start, stop);
   }
   prefs_save();
+
+  if (!hand && charge_name[0] == '\0') {
+    ui_text(8, 78, "keine Charge", 2, COL_ALERT);
+  } else if (!hand) {
+    snprintf(line, sizeof(line), "Charge %s", charge_name);
+    ui_text(8, 78, line, 2, COL_TEXT);
+  }
 
   const int tara = glasses[glass_index].tara;
   const bool tara_ok = tara > 0;
@@ -1039,7 +1382,7 @@ void app_loop() {
                           (static_cast<uint32_t>(start_pending) << 2) ^ (static_cast<uint32_t>(slider_field) << 3) ^
                           (simulate_hw ? 1u << 6 : 0) ^ (static_cast<uint32_t>(auto_aktiv) << 7) ^
                           (static_cast<uint32_t>(cal_step) << 12) ^ (static_cast<uint32_t>(counter_step) << 16) ^
-                          (pad.open ? 1u << 20 : 0);
+                          (pad.open ? 1u << 20 : 0) ^ (static_cast<uint32_t>(charge_view) << 24);
   ui_begin_frame(layout);
 
   if (page == Page::Boot) {
@@ -1082,6 +1425,9 @@ void app_loop() {
       break;
     case Page::Param:
       draw_param();
+      break;
+    case Page::Charge:
+      draw_charge();
       break;
     case Page::Counter:
     case Page::Trip:
