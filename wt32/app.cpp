@@ -1082,7 +1082,6 @@ void net_push(char c) {
 void net_edit_begin(NetField field) {
   const char* src = "";
   if (field == NetField::Ssid) src = draft_ssid;
-  if (field == NetField::Pass) src = draft_pass;
   if (field == NetField::Host) src = draft_host;
   if (field == NetField::Topic) src = draft_topic;
   copy_fit(net_edit, sizeof(net_edit), src);
@@ -1197,6 +1196,9 @@ void draw_net_keys() {
   } else {
     const char* shown = net_len > 26 ? net_edit + (net_len - 26) : net_edit;
     ui_text(8, 100, shown, 2, COL_AMBER);
+  }
+  if (net_field == NetField::Pass && net_len == 0 && draft_pass[0] != '\0') {
+    ui_text(8, 132, "Neu eingeben. Leer loescht.", 1, COL_DIM);
   }
 
   bool erased = false;
