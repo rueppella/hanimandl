@@ -133,7 +133,7 @@ bool charge_full = false;
 ChargeView charge_view = ChargeView::Main;
 
 enum class NetField : uint8_t { None, Ssid, Pass, Host, Topic };
-enum class NetKeys : uint8_t { Upper, Lower, Digit, Symbol };
+enum class NetKeys : uint8_t { Letters, Symbols };
 
 constexpr int kSsidLen = 32;
 constexpr int kPassLen = 63;
@@ -153,7 +153,8 @@ char draft_topic[kTopicLen + 1] = {};
 int draft_port = 1883;
 
 NetField net_field = NetField::None;
-NetKeys net_keys = NetKeys::Upper;
+NetKeys net_keys = NetKeys::Letters;
+bool net_upper = true;
 char net_edit[kPassLen + 1] = {};
 int net_len = 0;
 
@@ -441,7 +442,8 @@ void go(Page next, bool commit) {
   charge_view = ChargeView::Main;
   name_digits = false;
   net_field = NetField::None;
-  net_keys = NetKeys::Upper;
+  net_keys = NetKeys::Letters;
+  net_upper = true;
   if (setup_page(page)) {
     if (commit) {
       prefs_save();
@@ -1086,7 +1088,8 @@ void net_edit_begin(NetField field) {
   copy_fit(net_edit, sizeof(net_edit), src);
   net_len = static_cast<int>(strlen(net_edit));
   net_field = field;
-  net_keys = NetKeys::Upper;
+  net_keys = NetKeys::Letters;
+  net_upper = true;
   ui_clear_capture();
 }
 
@@ -1096,21 +1099,90 @@ void net_edit_commit() {
   if (net_field == NetField::Host) copy_fit(draft_host, sizeof(draft_host), net_edit);
   if (net_field == NetField::Topic) copy_fit(draft_topic, sizeof(draft_topic), net_edit);
   net_field = NetField::None;
-  net_keys = NetKeys::Upper;
+  net_keys = NetKeys::Letters;
 }
 
-void net_cycle_keys() {
-  if (net_keys == NetKeys::Upper) net_keys = NetKeys::Lower;
-  else if (net_keys == NetKeys::Lower) net_keys = NetKeys::Digit;
-  else if (net_keys == NetKeys::Digit) net_keys = NetKeys::Symbol;
-  else net_keys = NetKeys::Upper;
+constexpr int kKeyW = 28;
+constexpr int kKeyH = 38;
+constexpr int kKeyGap = 3;
+constexpr int kPhoneRowW = 10 * kKeyW + 9 * kKeyGap;
+constexpr int kPhoneX = (320 - kPhoneRowW) / 2;
+constexpr int kPhoneY = 243;
+
+int phone_y(int row) { return kPhoneY + row * (kKeyH + kKeyGap); }
+
+int phone_center_x(int count, int index) {
+  const int width = count * kKeyW + (count - 1) * kKeyGap;
+  const int start = kPhoneX + (kPhoneRowW - width) / 2;
+  return start + index * (kKeyW + kKeyGap);
 }
 
-const char* net_next_keys_label() {
-  if (net_keys == NetKeys::Upper) return "abc";
-  if (net_keys == NetKeys::Lower) return "12";
-  if (net_keys == NetKeys::Digit) return "#+";
-  return "ABC";
+void phone_chars(int row, const char* chars, int id_base, bool upper, void (*push)(char)) {
+  const int count = static_cast<int>(strlen(chars));
+  const int y = phone_y(row);
+  for (int i = 0; i < count; ++i) {
+    char c = chars[i];
+    if (!upper && c >= 'A' && c <= 'Z') {
+      c = static_cast<char>(c - 'A' + 'a');
+    }
+    char label[2] = {c, '\0'};
+    if (ui_button(id_base + i, phone_center_x(count, i), y, kKeyW, kKeyH, label, false)) {
+      push(c);
+    }
+  }
+}
+
+void phone_chars_at(int x, int y, const char* chars, int id_base, bool upper, void (*push)(char)) {
+  const int count = static_cast<int>(strlen(chars));
+  for (int i = 0; i < count; ++i) {
+    char c = chars[i];
+    if (!upper && c >= 'A' && c <= 'Z') {
+      c = static_cast<char>(c - 'A' + 'a');
+    }
+    char label[2] = {c, '\0'};
+    if (ui_button(id_base + i, x + i * (kKeyW + kKeyGap), y, kKeyW, kKeyH, label, false)) {
+      push(c);
+    }
+  }
+}
+
+void phone_symbols(const char* symbols, void (*push)(char)) {
+  char row_a[11] = {};
+  char row_b[11] = {};
+  const int count = static_cast<int>(strlen(symbols));
+  const int first = count > 10 ? 10 : count;
+  memcpy(row_a, symbols, static_cast<size_t>(first));
+  const int second = count - first;
+  if (second > 0) {
+    memcpy(row_b, symbols + first, static_cast<size_t>(second));
+  }
+  if (first > 0) {
+    phone_chars(1, row_a, 480, true, push);
+  }
+  if (second > 0) {
+    phone_chars(2, row_b, 490, true, push);
+  }
+}
+
+bool phone_bottom(bool symbols, bool want_space, bool want_backspace, void (*push)(char), bool* erased) {
+  const int y = phone_y(3);
+  const bool mode = ui_button(452, kPhoneX, y, 72, kKeyH, symbols ? "ABC" : "123", false);
+  int right = kPhoneX + kPhoneRowW;
+  if (want_backspace) {
+    right -= 44;
+    if (ui_button(451, right, y, 44, kKeyH, "<", false)) {
+      *erased = true;
+    }
+    right -= kKeyGap;
+  }
+  if (want_space) {
+    const int x = kPhoneX + 72 + kKeyGap;
+    const int w = right - x;
+    if (w >= 40 && ui_button(453, x, y, w, kKeyH, "Leer", false)) {
+      push(' ');
+    }
+  }
+  return mode;
 }
 
 void draw_net_keys() {
@@ -1127,64 +1199,35 @@ void draw_net_keys() {
     ui_text(8, 100, shown, 2, COL_AMBER);
   }
 
-  const int bw = 40;
-  const int bh = 34;
-  const int gap = 4;
-  const int x0 = 8;
-  const int y0 = 140;
-  int tool_y = y0 + 2 * (bh + gap);
-  if (net_keys == NetKeys::Upper || net_keys == NetKeys::Lower) {
-    const char* letters = net_keys == NetKeys::Upper ? "ABCDEFGHIJKLMNOPQRSTUVWXYZ" : "abcdefghijklmnopqrstuvwxyz";
-    for (int i = 0; i < 26; ++i) {
-      const int col = i % 7;
-      const int row = i / 7;
-      char label[2] = {letters[i], '\0'};
-      if (ui_button(400 + i, x0 + col * (bw + gap), y0 + row * (bh + gap), bw, bh, label, false)) {
-        net_push(letters[i]);
-      }
+  bool erased = false;
+  if (net_keys == NetKeys::Letters) {
+    phone_chars(0, "QWERTZUIOP", 400, net_upper, net_push);
+    phone_chars(1, "ASDFGHJKL", 410, net_upper, net_push);
+    const int y = phone_y(2);
+    if (ui_button(450, kPhoneX, y, 44, kKeyH, "Aa", net_upper)) {
+      net_upper = !net_upper;
     }
-    tool_y = y0 + 4 * (bh + gap);
-  } else if (net_keys == NetKeys::Digit) {
-    for (int i = 0; i < 10; ++i) {
-      const int col = i % 5;
-      const int row = i / 5;
-      char label[2] = {static_cast<char>('0' + i), '\0'};
-      if (ui_button(430 + i, x0 + col * (bw + 16), y0 + row * (bh + 8), 48, bh, label, false)) {
-        net_push(label[0]);
-      }
+    phone_chars_at(kPhoneX + 44 + kKeyGap, y, "YXCVBNM", 419, net_upper, net_push);
+    if (ui_button(451, kPhoneX + kPhoneRowW - 44, y, 44, kKeyH, "<", false)) {
+      erased = true;
     }
-    tool_y = y0 + 2 * (bh + 8);
+    if (phone_bottom(false, net_space(), false, net_push, &erased)) {
+      net_keys = NetKeys::Symbols;
+    }
   } else {
-    const char* symbols = net_symbols();
-    const int count = static_cast<int>(strlen(symbols));
-    for (int i = 0; i < count; ++i) {
-      const int col = i % 7;
-      const int row = i / 7;
-      char label[2] = {symbols[i], '\0'};
-      if (ui_button(480 + i, x0 + col * (bw + gap), y0 + row * (bh + gap), bw, bh, label, false)) {
-        net_push(symbols[i]);
-      }
+    phone_chars(0, "1234567890", 430, true, net_push);
+    phone_symbols(net_symbols(), net_push);
+    if (phone_bottom(true, net_space(), true, net_push, &erased)) {
+      net_keys = NetKeys::Letters;
     }
-    const int rows = count == 0 ? 1 : (count + 6) / 7;
-    tool_y = y0 + rows * (bh + gap);
   }
-
-  if (ui_button(460, x0, tool_y, 72, bh, "<", false) && net_len > 0) {
+  if (erased && net_len > 0) {
     net_edit[--net_len] = '\0';
   }
-  int mode_x = x0 + 80;
-  if (net_space()) {
-    if (ui_button(464, x0 + 80, tool_y, 100, bh, "Leer", false)) {
-      net_push(' ');
-    }
-    mode_x = x0 + 188;
-  }
-  if (ui_button(461, mode_x, tool_y, 96, bh, net_next_keys_label(), false)) {
-    net_cycle_keys();
-  }
+
   if (ui_button(UI_PAD_CANCEL, 8, 416, 148, 44, "Abbruch", false)) {
     net_field = NetField::None;
-    net_keys = NetKeys::Upper;
+    net_keys = NetKeys::Letters;
   }
   if (ui_button(UI_PAD_OK, 164, 416, 148, 44, "OK", false)) {
     net_edit_commit();
@@ -1331,61 +1374,27 @@ void draw_charge_keys() {
     ui_text(8, 100, name_edit, 2, COL_AMBER);
   }
 
-  const int bw = 40;
-  const int bh = 34;
-  const int gap = 4;
-  const int x0 = 8;
-  const int y0 = 140;
+  bool erased = false;
   if (!name_digits) {
-    const char* letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-    for (int i = 0; i < 26; ++i) {
-      const int col = i % 7;
-      const int row = i / 7;
-      char label[2] = {letters[i], '\0'};
-      if (ui_button(400 + i, x0 + col * (bw + gap), y0 + row * (bh + gap), bw, bh, label, false)) {
-        name_push(letters[i]);
-      }
+    phone_chars(0, "QWERTZUIOP", 400, true, name_push);
+    phone_chars(1, "ASDFGHJKL", 410, true, name_push);
+    const int y = phone_y(2);
+    phone_chars_at(kPhoneX + 44 + kKeyGap, y, "YXCVBNM", 419, true, name_push);
+    if (ui_button(451, kPhoneX + kPhoneRowW - 44, y, 44, kKeyH, "<", false)) {
+      erased = true;
     }
-    const int row = 3;
-    if (ui_button(462, x0 + 5 * (bw + gap), y0 + row * (bh + gap), bw, bh, "-", false)) {
-      name_push('-');
-    }
-    if (ui_button(463, x0 + 6 * (bw + gap), y0 + row * (bh + gap), bw, bh, "_", false)) {
-      name_push('_');
-    }
-    const int y_extra = y0 + 4 * (bh + gap);
-    if (ui_button(460, x0, y_extra, 96, bh, "<", false)) {
-      if (name_len > 0) {
-        name_edit[--name_len] = '\0';
-      }
-    }
-    if (ui_button(461, x0 + 112, y_extra, 96, bh, "12", false)) {
+    if (phone_bottom(false, false, false, name_push, &erased)) {
       name_digits = true;
     }
   } else {
-    for (int i = 0; i < 10; ++i) {
-      const int col = i % 5;
-      const int row = i / 5;
-      char label[2] = {static_cast<char>('0' + i), '\0'};
-      if (ui_button(430 + i, x0 + col * (bw + 16), y0 + row * (bh + 8), 48, bh, label, false)) {
-        name_push(label[0]);
-      }
-    }
-    const int y_tools = y0 + 2 * (bh + 8);
-    if (ui_button(460, x0, y_tools, 68, bh, "<", false)) {
-      if (name_len > 0) {
-        name_edit[--name_len] = '\0';
-      }
-    }
-    if (ui_button(462, x0 + 76, y_tools, 68, bh, "-", false)) {
-      name_push('-');
-    }
-    if (ui_button(463, x0 + 152, y_tools, 68, bh, "_", false)) {
-      name_push('_');
-    }
-    if (ui_button(461, x0 + 228, y_tools, 76, bh, "ABC", false)) {
+    phone_chars(0, "1234567890", 430, true, name_push);
+    phone_symbols("-_", name_push);
+    if (phone_bottom(true, false, true, name_push, &erased)) {
       name_digits = false;
     }
+  }
+  if (erased && name_len > 0) {
+    name_edit[--name_len] = '\0';
   }
 
   if (ui_button(UI_PAD_CANCEL, 8, 416, 148, 44, "Abbruch", false)) {
@@ -1737,7 +1746,7 @@ void app_loop() {
                           (static_cast<uint32_t>(cal_step) << 12) ^ (static_cast<uint32_t>(counter_step) << 16) ^
                           (pad.open ? 1u << 20 : 0) ^ (static_cast<uint32_t>(net_keys) << 21) ^
                           (name_digits ? 1u << 23 : 0) ^ (static_cast<uint32_t>(charge_view) << 24) ^
-                          (static_cast<uint32_t>(net_field) << 28);
+                          (net_upper ? 1u << 27 : 0) ^ (static_cast<uint32_t>(net_field) << 28);
   ui_begin_frame(layout);
 
   if (page == Page::Boot) {
