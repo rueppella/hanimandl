@@ -1,0 +1,17 @@
+#pragma once
+
+#include <Arduino.h>
+
+// Uebernimmt WLAN, Broker und Topic. Gleiche Werte lassen die Verbindung stehen.
+// Eine Aenderung trennt und verbindet neu. Ein leeres WLAN schaltet das Radio aus.
+void net_apply(const char* ssid, const char* pass, const char* host, uint16_t port, const char* topic);
+
+// Haelt die Verbindung. allow_connect false ueberspringt neue TCP-Versuche,
+// damit ein blockierender Verbindungsaufbau nicht mitten in der Dosierung haengt.
+// Nach jedem erfolgreichen MQTT-Connect geht "hello" an das Topic.
+void net_poll(bool allow_connect);
+
+bool net_wifi_started();
+bool net_wifi_connected();
+bool net_mqtt_connected();
+void net_ip_text(char* dest, size_t size);

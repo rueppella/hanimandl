@@ -7,11 +7,14 @@
 #include "config.h"
 #include "display.hpp"
 #include "hw.hpp"
+#include "net.hpp"
 #include "ui.hpp"
 
 namespace {
 
-enum class Page { Boot, Hand, Auto, Menu, Tara, Cal, Korrektur, Fuell, AutoSet, Servo, Param, Charge, Counter, Trip, Clear };
+enum class Page {
+  Boot, Hand, Auto, Menu, Tara, Cal, Korrektur, Fuell, AutoSet, Servo, Param, Net, Charge, Counter, Trip, Clear
+};
 
 struct Glass {
   int weight;
@@ -92,7 +95,9 @@ struct Snap {
 bool livesetup = false;
 Preferences preferences;
 
-enum class PadField : uint8_t { None, Korrektur, Fuell, Toleranz, Kulanz, WinkelMin, WinkelFein, WinkelMax, Kali };
+enum class PadField : uint8_t {
+  None, Korrektur, Fuell, Toleranz, Kulanz, WinkelMin, WinkelFein, WinkelMax, Kali, Port
+};
 
 struct PadState {
   bool open;
@@ -127,6 +132,31 @@ int closed_pick = -1;
 bool charge_full = false;
 ChargeView charge_view = ChargeView::Main;
 
+enum class NetField : uint8_t { None, Ssid, Pass, Host, Topic };
+enum class NetKeys : uint8_t { Upper, Lower, Digit, Symbol };
+
+constexpr int kSsidLen = 32;
+constexpr int kPassLen = 63;
+constexpr int kHostLen = 63;
+constexpr int kTopicLen = 63;
+
+char wifi_ssid[kSsidLen + 1] = {};
+char wifi_pass[kPassLen + 1] = {};
+char mqtt_host[kHostLen + 1] = {};
+char mqtt_topic[kTopicLen + 1] = {};
+uint16_t mqtt_port = 1883;
+
+char draft_ssid[kSsidLen + 1] = {};
+char draft_pass[kPassLen + 1] = {};
+char draft_host[kHostLen + 1] = {};
+char draft_topic[kTopicLen + 1] = {};
+int draft_port = 1883;
+
+NetField net_field = NetField::None;
+NetKeys net_keys = NetKeys::Upper;
+char net_edit[kPassLen + 1] = {};
+int net_len = 0;
+
 int iabs(int value) { return value < 0 ? -value : value; }
 
 int trip_total() {
@@ -141,6 +171,25 @@ void clear_trips() {
   for (int i = 0; i < 5; ++i) {
     glasses[i].trip = 0;
   }
+}
+
+void copy_fit(char* dest, size_t size, const char* src) {
+  size_t i = 0;
+  if (src != nullptr) {
+    while (src[i] != '\0' && i + 1 < size) {
+      dest[i] = src[i];
+      ++i;
+    }
+  }
+  dest[i] = '\0';
+}
+
+long text_sum(const char* text) {
+  long sum = 0;
+  for (int i = 0; text[i] != '\0'; ++i) {
+    sum += static_cast<unsigned char>(text[i]) * (i + 1);
+  }
+  return sum;
 }
 
 void copy_charge_name(char* dest, const char* src) {
@@ -182,6 +231,7 @@ long make_checksum() {
       sum += closed_charges[c].weight[g] + closed_charges[c].type[g] + closed_charges[c].count[g];
     }
   }
+  sum += text_sum(wifi_ssid) + text_sum(wifi_pass) + text_sum(mqtt_host) + text_sum(mqtt_topic) + mqtt_port;
   return sum;
 }
 
@@ -234,6 +284,16 @@ void prefs_load() {
     }
     closed_charges[c].name[kChargeLen] = '\0';
   }
+  String stored_ssid = preferences.getString("wifi_ssid", "");
+  copy_fit(wifi_ssid, sizeof(wifi_ssid), stored_ssid.c_str());
+  String stored_pass = preferences.getString("wifi_pass", "");
+  copy_fit(wifi_pass, sizeof(wifi_pass), stored_pass.c_str());
+  String stored_host = preferences.getString("mqtt_host", "");
+  copy_fit(mqtt_host, sizeof(mqtt_host), stored_host.c_str());
+  String stored_topic = preferences.getString("mqtt_topic", "");
+  copy_fit(mqtt_topic, sizeof(mqtt_topic), stored_topic.c_str());
+  const unsigned long stored_port = preferences.getUInt("mqtt_port", 1883);
+  mqtt_port = stored_port >= 1 && stored_port <= 65535 ? static_cast<uint16_t>(stored_port) : 1883;
   preferences.end();
 
   if (glass_index < 0 || glass_index > 4) {
@@ -306,6 +366,11 @@ void prefs_save() {
     snprintf(key, sizeof(key), "c%d", c);
     preferences.putBytes(key, &closed_charges[c], sizeof(ClosedCharge));
   }
+  preferences.putString("wifi_ssid", wifi_ssid);
+  preferences.putString("wifi_pass", wifi_pass);
+  preferences.putString("mqtt_host", mqtt_host);
+  preferences.putString("mqtt_topic", mqtt_topic);
+  preferences.putUInt("mqtt_port", mqtt_port);
   preferences.end();
   checksum = next;
 }
@@ -361,10 +426,22 @@ bool setup_page(Page value) {
   return value != Page::Boot && value != Page::Hand && value != Page::Auto && value != Page::Menu;
 }
 
+void begin_net_draft() {
+  copy_fit(draft_ssid, sizeof(draft_ssid), wifi_ssid);
+  copy_fit(draft_pass, sizeof(draft_pass), wifi_pass);
+  copy_fit(draft_host, sizeof(draft_host), mqtt_host);
+  copy_fit(draft_topic, sizeof(draft_topic), mqtt_topic);
+  draft_port = mqtt_port;
+}
+
+void net_from_settings() { net_apply(wifi_ssid, wifi_pass, mqtt_host, mqtt_port, mqtt_topic); }
+
 void go(Page next, bool commit) {
   pad.open = false;
   charge_view = ChargeView::Main;
   name_digits = false;
+  net_field = NetField::None;
+  net_keys = NetKeys::Upper;
   if (setup_page(page)) {
     if (commit) {
       prefs_save();
@@ -391,6 +468,9 @@ void go(Page next, bool commit) {
     cal_step = 0;
     counter_step = 0;
     slider_field = 0;
+  }
+  if (next == Page::Net) {
+    begin_net_draft();
   }
   page = next;
   ui_clear_capture();
@@ -560,7 +640,7 @@ void pad_digit(char digit) {
     pad.digits[1] = '\0';
     return;
   }
-  if (pad.length >= 4) {
+  if (pad.length >= 5) {
     return;
   }
   pad.digits[pad.length++] = digit;
@@ -636,6 +716,9 @@ void pad_apply(int value) {
     case PadField::Kali:
       kali_gewicht = value;
       break;
+    case PadField::Port:
+      draft_port = value;
+      break;
     case PadField::None:
       break;
   }
@@ -704,10 +787,10 @@ void draw_boot() {
 }
 
 void draw_menu() {
-  const char* names[] = {"Tara", "Kalibrieren", "Korrektur", "Fuellmenge", "Automatik", "Servowinkel",
-                         "Parameter", "Charge", "Zaehler", "Zaehler Trip", "Speicher loeschen"};
-  for (int i = 0; i < 11; ++i) {
-    if (ui_button(UI_ROW + i, 8, 68 + i * 32, 304, 30, names[i], false)) {
+  const char* names[] = {"Tara", "Kalibrieren", "Korrektur", "Fuellmenge", "Automatik", "Servowinkel", "Parameter",
+                         "Netzwerk", "Charge", "Zaehler", "Zaehler Trip", "Speicher loeschen"};
+  for (int i = 0; i < 12; ++i) {
+    if (ui_button(UI_ROW + i, 8, 64 + i * 30, 304, 28, names[i], false)) {
       Page next = Page::Menu;
       if (i == 0) next = Page::Tara;
       if (i == 1) next = Page::Cal;
@@ -716,22 +799,23 @@ void draw_menu() {
       if (i == 4) next = Page::AutoSet;
       if (i == 5) next = Page::Servo;
       if (i == 6) next = Page::Param;
-      if (i == 7) next = Page::Charge;
-      if (i == 8) {
+      if (i == 7) next = Page::Net;
+      if (i == 8) next = Page::Charge;
+      if (i == 9) {
         counter_trip = false;
         next = Page::Counter;
       }
-      if (i == 9) {
+      if (i == 10) {
         counter_trip = true;
         next = Page::Trip;
       }
-      if (i == 10) next = Page::Clear;
+      if (i == 11) next = Page::Clear;
       go(next, false);
       return;
     }
   }
   snprintf(line, sizeof(line), "Simulation: %s", simulate_hw ? "ein" : "aus");
-  if (ui_button(UI_ROW + 11, 8, 68 + 11 * 32, 304, 30, line, simulate_hw)) {
+  if (ui_button(UI_ROW + 12, 8, 64 + 12 * 30, 304, 28, line, simulate_hw)) {
     hw_set_simulate(!simulate_hw);
     if (!simulate_hw) {
       hw_scale_apply(faktor, gewicht_leer);
@@ -937,6 +1021,256 @@ void draw_param() {
   ui_text(8, 290, "die Liste. Der Wert bleibt", 1, COL_DIM);
   ui_text(8, 310, "fuer das OLED gespeichert.", 1, COL_DIM);
   if (ui_button(UI_OK, 8, 416, 148, 44, "OK", false)) {
+    go(Page::Menu, true);
+  }
+  if (ui_button(UI_BACK, 164, 416, 148, 44, "Zurueck", false)) {
+    go(Page::Menu, false);
+  }
+}
+
+int net_limit() {
+  return net_field == NetField::Ssid ? kSsidLen : kPassLen;
+}
+
+bool net_allowed(char c) {
+  const bool letter = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+  const bool digit = c >= '0' && c <= '9';
+  switch (net_field) {
+    case NetField::Ssid:
+      return letter || digit || c == ' ' || c == '-' || c == '_' || c == '.';
+    case NetField::Pass:
+      return letter || digit || c == ' ' || c == '-' || c == '_' || c == '.' || c == ',' || c == ':' || c == '@' ||
+             c == '#' || c == '+' || c == '*' || c == '=' || c == '!' || c == '?' || c == '/';
+    case NetField::Host:
+      return letter || digit || c == '.' || c == '-';
+    case NetField::Topic:
+      return letter || digit || c == '/' || c == '-' || c == '_';
+    case NetField::None:
+      return false;
+  }
+  return false;
+}
+
+const char* net_symbols() {
+  switch (net_field) {
+    case NetField::Ssid:
+      return "-_.";
+    case NetField::Pass:
+      return "-_.,:@#+*=!?/";
+    case NetField::Host:
+      return ".-";
+    case NetField::Topic:
+      return "/-_";
+    case NetField::None:
+      return "";
+  }
+  return "";
+}
+
+bool net_space() { return net_field == NetField::Ssid || net_field == NetField::Pass; }
+
+void net_push(char c) {
+  if (!net_allowed(c) || net_len >= net_limit()) {
+    return;
+  }
+  net_edit[net_len++] = c;
+  net_edit[net_len] = '\0';
+}
+
+void net_edit_begin(NetField field) {
+  const char* src = "";
+  if (field == NetField::Ssid) src = draft_ssid;
+  if (field == NetField::Pass) src = draft_pass;
+  if (field == NetField::Host) src = draft_host;
+  if (field == NetField::Topic) src = draft_topic;
+  copy_fit(net_edit, sizeof(net_edit), src);
+  net_len = static_cast<int>(strlen(net_edit));
+  net_field = field;
+  net_keys = NetKeys::Upper;
+  ui_clear_capture();
+}
+
+void net_edit_commit() {
+  if (net_field == NetField::Ssid) copy_fit(draft_ssid, sizeof(draft_ssid), net_edit);
+  if (net_field == NetField::Pass) copy_fit(draft_pass, sizeof(draft_pass), net_edit);
+  if (net_field == NetField::Host) copy_fit(draft_host, sizeof(draft_host), net_edit);
+  if (net_field == NetField::Topic) copy_fit(draft_topic, sizeof(draft_topic), net_edit);
+  net_field = NetField::None;
+  net_keys = NetKeys::Upper;
+}
+
+void net_cycle_keys() {
+  if (net_keys == NetKeys::Upper) net_keys = NetKeys::Lower;
+  else if (net_keys == NetKeys::Lower) net_keys = NetKeys::Digit;
+  else if (net_keys == NetKeys::Digit) net_keys = NetKeys::Symbol;
+  else net_keys = NetKeys::Upper;
+}
+
+const char* net_next_keys_label() {
+  if (net_keys == NetKeys::Upper) return "abc";
+  if (net_keys == NetKeys::Lower) return "12";
+  if (net_keys == NetKeys::Digit) return "#+";
+  return "ABC";
+}
+
+void draw_net_keys() {
+  const char* title = "Text";
+  if (net_field == NetField::Ssid) title = "WLAN-Name";
+  if (net_field == NetField::Pass) title = "Passwort";
+  if (net_field == NetField::Host) title = "Broker";
+  if (net_field == NetField::Topic) title = "Topic";
+  ui_text(8, 70, title, 2, COL_TEXT);
+  if (net_len == 0) {
+    ui_text(8, 100, "_", 2, COL_DIM);
+  } else {
+    const char* shown = net_len > 26 ? net_edit + (net_len - 26) : net_edit;
+    ui_text(8, 100, shown, 2, COL_AMBER);
+  }
+
+  const int bw = 40;
+  const int bh = 34;
+  const int gap = 4;
+  const int x0 = 8;
+  const int y0 = 140;
+  int tool_y = y0 + 2 * (bh + gap);
+  if (net_keys == NetKeys::Upper || net_keys == NetKeys::Lower) {
+    const char* letters = net_keys == NetKeys::Upper ? "ABCDEFGHIJKLMNOPQRSTUVWXYZ" : "abcdefghijklmnopqrstuvwxyz";
+    for (int i = 0; i < 26; ++i) {
+      const int col = i % 7;
+      const int row = i / 7;
+      char label[2] = {letters[i], '\0'};
+      if (ui_button(400 + i, x0 + col * (bw + gap), y0 + row * (bh + gap), bw, bh, label, false)) {
+        net_push(letters[i]);
+      }
+    }
+    tool_y = y0 + 4 * (bh + gap);
+  } else if (net_keys == NetKeys::Digit) {
+    for (int i = 0; i < 10; ++i) {
+      const int col = i % 5;
+      const int row = i / 5;
+      char label[2] = {static_cast<char>('0' + i), '\0'};
+      if (ui_button(430 + i, x0 + col * (bw + 16), y0 + row * (bh + 8), 48, bh, label, false)) {
+        net_push(label[0]);
+      }
+    }
+    tool_y = y0 + 2 * (bh + 8);
+  } else {
+    const char* symbols = net_symbols();
+    const int count = static_cast<int>(strlen(symbols));
+    for (int i = 0; i < count; ++i) {
+      const int col = i % 7;
+      const int row = i / 7;
+      char label[2] = {symbols[i], '\0'};
+      if (ui_button(480 + i, x0 + col * (bw + gap), y0 + row * (bh + gap), bw, bh, label, false)) {
+        net_push(symbols[i]);
+      }
+    }
+    const int rows = count == 0 ? 1 : (count + 6) / 7;
+    tool_y = y0 + rows * (bh + gap);
+  }
+
+  if (ui_button(460, x0, tool_y, 72, bh, "<", false) && net_len > 0) {
+    net_edit[--net_len] = '\0';
+  }
+  int mode_x = x0 + 80;
+  if (net_space()) {
+    if (ui_button(464, x0 + 80, tool_y, 100, bh, "Leer", false)) {
+      net_push(' ');
+    }
+    mode_x = x0 + 188;
+  }
+  if (ui_button(461, mode_x, tool_y, 96, bh, net_next_keys_label(), false)) {
+    net_cycle_keys();
+  }
+  if (ui_button(UI_PAD_CANCEL, 8, 416, 148, 44, "Abbruch", false)) {
+    net_field = NetField::None;
+    net_keys = NetKeys::Upper;
+  }
+  if (ui_button(UI_PAD_OK, 164, 416, 148, 44, "OK", false)) {
+    net_edit_commit();
+  }
+}
+
+void field_label(const char* prefix, const char* value, const char* empty) {
+  if (value[0] == '\0') {
+    snprintf(line, sizeof(line), "%s: %s", prefix, empty);
+    return;
+  }
+  const int n = static_cast<int>(strlen(value));
+  if (n <= 16) {
+    snprintf(line, sizeof(line), "%s: %s", prefix, value);
+    return;
+  }
+  snprintf(line, sizeof(line), "%s: ...%s", prefix, value + (n - 12));
+}
+
+void draw_net() {
+  if (pad.open) {
+    draw_pad();
+    return;
+  }
+  if (net_field != NetField::None) {
+    draw_net_keys();
+    return;
+  }
+
+  ui_text(8, 68, "Netzwerk", 2, COL_TEXT);
+  field_label("WLAN", draft_ssid, "leer");
+  if (ui_button(UI_ROW + 1, 8, 100, 304, 40, line, false)) {
+    net_edit_begin(NetField::Ssid);
+    return;
+  }
+  snprintf(line, sizeof(line), "Passwort: %s", draft_pass[0] == '\0' ? "leer" : "gesetzt");
+  if (ui_button(UI_ROW + 2, 8, 146, 304, 40, line, false)) {
+    net_edit_begin(NetField::Pass);
+    return;
+  }
+  field_label("Broker", draft_host, "leer");
+  if (ui_button(UI_ROW + 3, 8, 192, 304, 40, line, false)) {
+    net_edit_begin(NetField::Host);
+    return;
+  }
+  snprintf(line, sizeof(line), "Port: %d", draft_port);
+  if (ui_button(UI_ROW + 4, 8, 238, 304, 40, line, false)) {
+    pad_open(PadField::Port, "Port", draft_port, 1, 65535, 0);
+    return;
+  }
+  field_label("Topic", draft_topic, "leer");
+  if (ui_button(UI_ROW + 5, 8, 284, 304, 40, line, false)) {
+    net_edit_begin(NetField::Topic);
+    return;
+  }
+
+  if (!net_wifi_started() || wifi_ssid[0] == '\0') {
+    ui_text(8, 340, "WLAN aus", 1, COL_DIM);
+  } else if (net_wifi_connected()) {
+    char ip[20];
+    net_ip_text(ip, sizeof(ip));
+    snprintf(line, sizeof(line), "WLAN %s", ip);
+    ui_text(8, 340, line, 1, COL_OK);
+  } else {
+    ui_text(8, 340, "WLAN sucht", 1, COL_AMBER);
+  }
+  if (mqtt_host[0] == '\0') {
+    ui_text(8, 358, "Broker aus", 1, COL_DIM);
+  } else if (mqtt_topic[0] == '\0') {
+    ui_text(8, 358, "Topic fehlt", 1, COL_AMBER);
+  } else if (net_mqtt_connected()) {
+    ui_text(8, 358, "Broker verbunden", 1, COL_OK);
+  } else if (!net_wifi_connected()) {
+    ui_text(8, 358, "Broker wartet", 1, COL_DIM);
+  } else {
+    ui_text(8, 358, "Broker sucht", 1, COL_AMBER);
+  }
+  ui_text(8, 384, "Hello geht an das Topic.", 1, COL_DIM);
+
+  if (ui_button(UI_OK, 8, 416, 148, 44, "OK", false)) {
+    copy_fit(wifi_ssid, sizeof(wifi_ssid), draft_ssid);
+    copy_fit(wifi_pass, sizeof(wifi_pass), draft_pass);
+    copy_fit(mqtt_host, sizeof(mqtt_host), draft_host);
+    copy_fit(mqtt_topic, sizeof(mqtt_topic), draft_topic);
+    mqtt_port = static_cast<uint16_t>(draft_port);
+    net_from_settings();
     go(Page::Menu, true);
   }
   if (ui_button(UI_BACK, 164, 416, 148, 44, "Zurueck", false)) {
@@ -1261,6 +1595,8 @@ void draw_clear() {
     preferences.end();
     checksum = 0;
     prefs_load();
+    remember_edit();
+    net_from_settings();
     go(Page::Menu, false);
     return;
   }
@@ -1380,10 +1716,12 @@ void app_setup() {
   boot_ms = millis();
   Serial.println(simulate_hw ? "HaniMandl WT32, keine Waage, Simulation an"
                              : "HaniMandl WT32, Waage erkannt, Simulation aus");
+  net_from_settings();
 }
 
 void app_loop() {
   hw_poll();
+  net_poll(servo_aktiv == 0);
   static uint32_t next_draw = 0;
   const uint32_t now = millis();
   if (static_cast<int32_t>(now - next_draw) < 0) {
@@ -1397,8 +1735,9 @@ void app_loop() {
                           (static_cast<uint32_t>(start_pending) << 2) ^ (static_cast<uint32_t>(slider_field) << 3) ^
                           (simulate_hw ? 1u << 6 : 0) ^ (static_cast<uint32_t>(auto_aktiv) << 7) ^
                           (static_cast<uint32_t>(cal_step) << 12) ^ (static_cast<uint32_t>(counter_step) << 16) ^
-                          (pad.open ? 1u << 20 : 0) ^ (name_digits ? 1u << 23 : 0) ^
-                          (static_cast<uint32_t>(charge_view) << 24);
+                          (pad.open ? 1u << 20 : 0) ^ (static_cast<uint32_t>(net_keys) << 21) ^
+                          (name_digits ? 1u << 23 : 0) ^ (static_cast<uint32_t>(charge_view) << 24) ^
+                          (static_cast<uint32_t>(net_field) << 28);
   ui_begin_frame(layout);
 
   if (page == Page::Boot) {
@@ -1441,6 +1780,9 @@ void app_loop() {
       break;
     case Page::Param:
       draw_param();
+      break;
+    case Page::Net:
+      draw_net();
       break;
     case Page::Charge:
       draw_charge();
