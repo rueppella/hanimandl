@@ -147,7 +147,7 @@ void copy_charge_name(char* dest, const char* src) {
   int n = 0;
   while (src[n] != '\0' && n < kChargeLen) {
     const char c = src[n];
-    if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+    if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
       dest[n] = c;
       ++n;
     } else {
@@ -1013,12 +1013,19 @@ void draw_charge_keys() {
       }
     }
     const int row = 3;
-    if (ui_button(460, x0 + 5 * (bw + gap), y0 + row * (bh + gap), bw, bh, "<", false)) {
+    if (ui_button(462, x0 + 5 * (bw + gap), y0 + row * (bh + gap), bw, bh, "-", false)) {
+      name_push('-');
+    }
+    if (ui_button(463, x0 + 6 * (bw + gap), y0 + row * (bh + gap), bw, bh, "_", false)) {
+      name_push('_');
+    }
+    const int y_extra = y0 + 4 * (bh + gap);
+    if (ui_button(460, x0, y_extra, 96, bh, "<", false)) {
       if (name_len > 0) {
         name_edit[--name_len] = '\0';
       }
     }
-    if (ui_button(461, x0 + 6 * (bw + gap), y0 + row * (bh + gap), bw, bh, "12", false)) {
+    if (ui_button(461, x0 + 112, y_extra, 96, bh, "12", false)) {
       name_digits = true;
     }
   } else {
@@ -1030,12 +1037,19 @@ void draw_charge_keys() {
         name_push(label[0]);
       }
     }
-    if (ui_button(460, x0, y0 + 2 * (bh + 8), 96, bh, "<", false)) {
+    const int y_tools = y0 + 2 * (bh + 8);
+    if (ui_button(460, x0, y_tools, 68, bh, "<", false)) {
       if (name_len > 0) {
         name_edit[--name_len] = '\0';
       }
     }
-    if (ui_button(461, x0 + 112, y0 + 2 * (bh + 8), 96, bh, "ABC", false)) {
+    if (ui_button(462, x0 + 76, y_tools, 68, bh, "-", false)) {
+      name_push('-');
+    }
+    if (ui_button(463, x0 + 152, y_tools, 68, bh, "_", false)) {
+      name_push('_');
+    }
+    if (ui_button(461, x0 + 228, y_tools, 76, bh, "ABC", false)) {
       name_digits = false;
     }
   }
@@ -1382,7 +1396,8 @@ void app_loop() {
                           (static_cast<uint32_t>(start_pending) << 2) ^ (static_cast<uint32_t>(slider_field) << 3) ^
                           (simulate_hw ? 1u << 6 : 0) ^ (static_cast<uint32_t>(auto_aktiv) << 7) ^
                           (static_cast<uint32_t>(cal_step) << 12) ^ (static_cast<uint32_t>(counter_step) << 16) ^
-                          (pad.open ? 1u << 20 : 0) ^ (static_cast<uint32_t>(charge_view) << 24);
+                          (pad.open ? 1u << 20 : 0) ^ (name_digits ? 1u << 23 : 0) ^
+                          (static_cast<uint32_t>(charge_view) << 24);
   ui_begin_frame(layout);
 
   if (page == Page::Boot) {
