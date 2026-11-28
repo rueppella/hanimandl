@@ -426,9 +426,6 @@ void tick_auto(bool start, bool stop) {
     servo_aktiv = 0;
     tara_glas = 0;
     start_pending = false;
-    if (!autostart) {
-      auto_aktiv = 0;
-    }
   }
 
   if (auto_aktiv && tara_ok && iabs(rel) <= glastoleranz && !servo_aktiv) {
@@ -474,19 +471,14 @@ void tick_auto(bool start, bool stop) {
     buzz(1);
   }
 
-  if (winkel_max > 0) {
-    const int min_pos = (winkel_fein * 100) / winkel_max;
-    if (oeffnung < min_pos) {
-      oeffnung = min_pos;
-    }
-  }
-
   if (servo_aktiv) {
-    winkel = (winkel_max * oeffnung) / 100;
-    if (static_cast<float>(ziel - rel) <= kFineDose) {
-      winkel = static_cast<int>(((winkel_max * oeffnung) / 100.0) * ((ziel - rel) / kFineDose));
+    const float remaining = static_cast<float>(ziel - rel);
+    if (remaining <= kFineDose) {
+      winkel = static_cast<int>((winkel_max * remaining) / kFineDose);
+    } else {
+      winkel = winkel_max;
     }
-    if (winkel <= winkel_fein) {
+    if (remaining > 0 && winkel < winkel_fein) {
       winkel = winkel_fein;
     }
     if (rel >= ziel) {
@@ -496,9 +488,6 @@ void tick_auto(bool start, bool stop) {
         glasses[idx].trip++;
         glasses[idx].count++;
         gezaehlt = true;
-      }
-      if (!autostart) {
-        auto_aktiv = 0;
       }
       if (autokorrektur) {
         gewicht_vorher = rel;
@@ -674,25 +663,21 @@ void draw_fuell() {
 
 void draw_autoset() {
   ui_text(8, 78, "Automatik", 2, COL_TEXT);
-  snprintf(line, sizeof(line), "Autostart %s", autostart ? "ein" : "aus");
-  if (ui_button(UI_ROW + 0, 8, 116, 304, 36, line, slider_field == 0)) {
-    autostart = autostart ? 0 : 1;
-  }
   snprintf(line, sizeof(line), "Glastoleranz %d g", glastoleranz);
-  if (ui_button(UI_ROW + 1, 8, 156, 304, 36, line, slider_field == 1)) {
-    slider_field = 1;
+  if (ui_button(UI_ROW + 0, 8, 116, 304, 36, line, slider_field == 0)) {
+    slider_field = 0;
   }
   snprintf(line, sizeof(line), "Autokorrektur %s", autokorrektur ? "ein" : "aus");
-  if (ui_button(UI_ROW + 2, 8, 196, 304, 36, line, slider_field == 2)) {
+  if (ui_button(UI_ROW + 1, 8, 156, 304, 36, line, slider_field == 1)) {
     autokorrektur = autokorrektur ? 0 : 1;
   }
   snprintf(line, sizeof(line), "Kulanz %d g", kulanz);
-  if (ui_button(UI_ROW + 3, 8, 236, 304, 36, line, slider_field == 3)) {
-    slider_field = 3;
+  if (ui_button(UI_ROW + 2, 8, 196, 304, 36, line, slider_field == 2)) {
+    slider_field = 2;
   }
-  if (slider_field == 1) {
+  if (slider_field == 0) {
     ui_slider(UI_SLIDER, 8, 290, 304, 52, &glastoleranz, 0, 99, 1);
-  } else if (slider_field == 3) {
+  } else if (slider_field == 2) {
     ui_slider(UI_SLIDER, 8, 290, 304, 52, &kulanz, 0, 99, 1);
   }
   if (ui_button(UI_OK, 8, 416, 148, 44, "OK", false)) {
@@ -854,30 +839,24 @@ void draw_operate() {
     tara_click = ui_button(UI_TARA, 8, 300, 148, 44, "Tara", tara_hand != 0);
   }
 
-  if (!hand && !servo_aktiv) {
-    snprintf(line, sizeof(line), "Oeffnung %d%%", oeffnung);
-    if (ui_button(UI_ROW + 0, 8, 168, 304, 32, line, slider_field == 0)) {
-      slider_field = 0;
-    }
-    snprintf(line, sizeof(line), "Korrektur %+d", korrektur);
-    if (ui_button(UI_ROW + 1, 8, 204, 304, 32, line, slider_field == 1)) {
-      slider_field = 1;
-    }
-    snprintf(line, sizeof(line), "Glas %dg %s", glasses[glass_index].weight, kTypes[glasses[glass_index].type]);
-    if (ui_button(UI_ROW + 2, 8, 240, 304, 32, line, slider_field == 2)) {
-      slider_field = 2;
-    }
-    if (slider_field == 1) {
-      ui_slider(UI_SLIDER, 8, 284, 304, 48, &korrektur, -90, 20, 1);
-    } else if (slider_field == 2) {
-      ui_slider(UI_SLIDER, 8, 284, 304, 48, &glass_index, 0, 4, 1);
-    } else {
-      ui_slider(UI_SLIDER, 8, 284, 304, 48, &oeffnung, 0, 100, 1);
-    }
-  } else {
+  if (hand) {
     snprintf(line, sizeof(line), "Oeffnung %d%%", oeffnung);
     ui_text(8, 176, line, 2, COL_TEXT);
     ui_slider(UI_SLIDER, 8, 214, 304, 52, &oeffnung, 0, 100, 1);
+  } else if (!servo_aktiv) {
+    snprintf(line, sizeof(line), "Korrektur %+d", korrektur);
+    if (ui_button(UI_ROW + 0, 8, 188, 304, 36, line, slider_field == 0)) {
+      slider_field = 0;
+    }
+    snprintf(line, sizeof(line), "Glas %dg %s", glasses[glass_index].weight, kTypes[glasses[glass_index].type]);
+    if (ui_button(UI_ROW + 1, 8, 230, 304, 36, line, slider_field == 1)) {
+      slider_field = 1;
+    }
+    if (slider_field == 1) {
+      ui_slider(UI_SLIDER, 8, 284, 304, 48, &glass_index, 0, 4, 1);
+    } else {
+      ui_slider(UI_SLIDER, 8, 284, 304, 48, &korrektur, -90, 20, 1);
+    }
   }
 
   if (auf) {
@@ -911,7 +890,7 @@ void draw_operate() {
   } else {
     const bool blink = (millis() / 250) % 2 == 0;
     const int ziel_ohne = glasses[glass_index].weight;
-    const bool hide = !hand && autostart && auto_aktiv && !servo_aktiv && rel >= -5 && (rel - tara_glas) < ziel_ohne && blink;
+    const bool hide = !hand && auto_aktiv && !servo_aktiv && rel >= -5 && (rel - tara_glas) < ziel_ohne && blink;
     if (!hide) {
       snprintf(line, sizeof(line), "%d g", shown);
       ui_text(8, 108, line, 4, COL_TEXT);
@@ -935,7 +914,7 @@ void draw_operate() {
     snprintf(line, sizeof(line), "W=%d  %s", winkel, tara_hand ? "Tara" : "Manuell");
     ui_text(8, 156, line, 2, COL_DIM);
   } else if (!servo_aktiv) {
-    snprintf(line, sizeof(line), "%s  %s", auto_aktiv ? "bereit" : "gestoppt", autostart ? "AS" : "halb");
+    snprintf(line, sizeof(line), "%s", auto_aktiv ? "bereit" : "gestoppt");
     ui_text(8, 142, line, 2, auto_aktiv ? COL_OK : COL_DIM);
   }
 }
