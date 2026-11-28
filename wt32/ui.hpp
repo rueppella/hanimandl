@@ -40,7 +40,7 @@ void ui_begin_frame(uint32_t layout);
 void ui_end_frame();
 void ui_clear_capture();
 
-bool ui_button(int id, int x, int y, int w, int h, const char* label, bool selected);
+bool ui_button(int id, int x, int y, int w, int h, const char* label, bool selected, bool framed = false);
 bool ui_slider(int id, int x, int y, int w, int h, int* value, int min_value, int max_value, int step);
 bool ui_tapped();
 

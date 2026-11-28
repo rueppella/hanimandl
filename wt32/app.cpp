@@ -13,7 +13,8 @@
 namespace {
 
 enum class Page {
-  Boot, Hand, Auto, Menu, Tara, Cal, Korrektur, Fuell, AutoSet, Servo, Param, Net, Charge, Counter, Trip, Clear
+  Boot, Hand, Auto, Menu, MenuFill, MenuMachine, MenuDevice, Update, Tara, Cal, Korrektur, Fuell, AutoSet, Servo, Param,
+  Net, Charge, Counter, Trip, Clear
 };
 
 struct Glass {
@@ -423,8 +424,35 @@ void restore_edit() {
   hw_servo_write(winkel_min);
 }
 
+bool menu_page(Page value) {
+  return value == Page::Menu || value == Page::MenuFill || value == Page::MenuMachine || value == Page::MenuDevice ||
+         value == Page::Update;
+}
+
 bool setup_page(Page value) {
-  return value != Page::Boot && value != Page::Hand && value != Page::Auto && value != Page::Menu;
+  return value != Page::Boot && value != Page::Hand && value != Page::Auto && !menu_page(value);
+}
+
+Page section_for(Page value) {
+  switch (value) {
+    case Page::Tara:
+    case Page::Fuell:
+    case Page::Charge:
+    case Page::Counter:
+    case Page::Trip:
+      return Page::MenuFill;
+    case Page::Cal:
+    case Page::Korrektur:
+    case Page::AutoSet:
+    case Page::Servo:
+    case Page::Param:
+      return Page::MenuMachine;
+    case Page::Net:
+    case Page::Clear:
+      return Page::MenuDevice;
+    default:
+      return Page::Menu;
+  }
 }
 
 void begin_net_draft() {
@@ -451,7 +479,7 @@ void go(Page next, bool commit) {
       restore_edit();
     }
   }
-  if (next == Page::Hand || next == Page::Auto || next == Page::Menu) {
+  if (next == Page::Hand || next == Page::Auto || menu_page(next)) {
     close_valve();
   }
   if (next == Page::Hand) {
@@ -477,6 +505,8 @@ void go(Page next, bool commit) {
   page = next;
   ui_clear_capture();
 }
+
+void leave_setup(bool commit) { go(section_for(page), commit); }
 
 bool mode_bar() {
   const bool setup = ui_button(UI_MODE_SETUP, 6, 4, 100, 42, "Setup", page != Page::Hand && page != Page::Auto && page != Page::Boot);
@@ -788,42 +818,112 @@ void draw_boot() {
   }
 }
 
+bool group_item(int index, const char* label, bool selected = false) {
+  return ui_button(UI_ROW + index, 8, 112 + index * 58, 304, 50, label, selected);
+}
+
 void draw_menu() {
-  const char* names[] = {"Tara", "Kalibrieren", "Korrektur", "Fuellmenge", "Automatik", "Servowinkel", "Parameter",
-                         "Netzwerk", "Charge", "Zaehler", "Zaehler Trip", "Speicher loeschen"};
-  for (int i = 0; i < 12; ++i) {
-    if (ui_button(UI_ROW + i, 8, 64 + i * 30, 304, 28, names[i], false)) {
-      Page next = Page::Menu;
-      if (i == 0) next = Page::Tara;
-      if (i == 1) next = Page::Cal;
-      if (i == 2) next = Page::Korrektur;
-      if (i == 3) next = Page::Fuell;
-      if (i == 4) next = Page::AutoSet;
-      if (i == 5) next = Page::Servo;
-      if (i == 6) next = Page::Param;
-      if (i == 7) next = Page::Net;
-      if (i == 8) next = Page::Charge;
-      if (i == 9) {
-        counter_trip = false;
-        next = Page::Counter;
-      }
-      if (i == 10) {
-        counter_trip = true;
-        next = Page::Trip;
-      }
-      if (i == 11) next = Page::Clear;
-      go(next, false);
-      return;
-    }
+  if (ui_button(UI_ROW, 8, 78, 304, 70, "Update", false, true)) {
+    go(Page::Update, false);
+    return;
+  }
+  if (ui_button(UI_ROW + 1, 8, 168, 304, 72, "Abfuellen", false)) {
+    go(Page::MenuFill, false);
+    return;
+  }
+  if (ui_button(UI_ROW + 2, 8, 252, 304, 72, "Maschine", false)) {
+    go(Page::MenuMachine, false);
+    return;
+  }
+  if (ui_button(UI_ROW + 3, 8, 336, 304, 72, "Geraet", false)) {
+    go(Page::MenuDevice, false);
+  }
+}
+
+void draw_menu_fill() {
+  ui_text(8, 74, "Abfuellen", 2, COL_TEXT);
+  if (group_item(0, "Tara")) {
+    go(Page::Tara, false);
+    return;
+  }
+  if (group_item(1, "Fuellmenge")) {
+    go(Page::Fuell, false);
+    return;
+  }
+  if (group_item(2, "Charge")) {
+    go(Page::Charge, false);
+    return;
+  }
+  if (group_item(3, "Zaehler")) {
+    counter_trip = false;
+    go(Page::Counter, false);
+    return;
+  }
+  if (group_item(4, "Zaehler Trip")) {
+    counter_trip = true;
+    go(Page::Trip, false);
+    return;
+  }
+  if (ui_button(UI_BACK, 8, 416, 304, 44, "Zurueck", false)) {
+    go(Page::Menu, false);
+  }
+}
+
+void draw_menu_machine() {
+  ui_text(8, 74, "Maschine", 2, COL_TEXT);
+  if (group_item(0, "Kalibrieren")) {
+    go(Page::Cal, false);
+    return;
+  }
+  if (group_item(1, "Korrektur")) {
+    go(Page::Korrektur, false);
+    return;
+  }
+  if (group_item(2, "Automatik")) {
+    go(Page::AutoSet, false);
+    return;
+  }
+  if (group_item(3, "Servowinkel")) {
+    go(Page::Servo, false);
+    return;
+  }
+  if (group_item(4, "Parameter")) {
+    go(Page::Param, false);
+    return;
+  }
+  if (ui_button(UI_BACK, 8, 416, 304, 44, "Zurueck", false)) {
+    go(Page::Menu, false);
+  }
+}
+
+void draw_menu_device() {
+  ui_text(8, 74, "Geraet", 2, COL_TEXT);
+  if (group_item(0, "Netzwerk")) {
+    go(Page::Net, false);
+    return;
+  }
+  if (group_item(1, "Speicher loeschen")) {
+    go(Page::Clear, false);
+    return;
   }
   snprintf(line, sizeof(line), "Simulation: %s", simulate_hw ? "ein" : "aus");
-  if (ui_button(UI_ROW + 12, 8, 64 + 12 * 30, 304, 28, line, simulate_hw)) {
+  if (group_item(2, line, simulate_hw)) {
     hw_set_simulate(!simulate_hw);
     if (!simulate_hw) {
       hw_scale_apply(faktor, gewicht_leer);
     }
     hw_valve_limits(winkel_min, winkel_max);
     hw_servo_write(winkel_min);
+  }
+  if (ui_button(UI_BACK, 8, 416, 304, 44, "Zurueck", false)) {
+    go(Page::Menu, false);
+  }
+}
+
+void draw_update() {
+  ui_text(8, 90, "Update", 2, COL_TEXT);
+  if (ui_button(UI_BACK, 8, 416, 304, 44, "Zurueck", false)) {
+    go(Page::Menu, false);
   }
 }
 
@@ -853,7 +953,7 @@ void draw_tara() {
     absolute_g = hw_scale_grams(1);
   }
   if (ui_button(UI_BACK, 8, 416, 304, 44, "Zurueck", false)) {
-    go(Page::Menu, true);
+    leave_setup(true);
   }
 }
 
@@ -890,13 +990,13 @@ void draw_cal() {
         faktor = next_factor;
         gewicht_leer = offset;
         prefs_save();
-        go(Page::Menu, true);
+        leave_setup(true);
         return;
       }
     }
   }
   if (ui_button(UI_BACK, 8, 416, 304, 44, "Zurueck", false)) {
-    go(Page::Menu, false);
+    leave_setup(false);
   }
 }
 
@@ -913,10 +1013,10 @@ void draw_korrektur() {
   snprintf(line, sizeof(line), "vorher: %d g", snap.korrektur);
   ui_text(8, 230, line, 2, COL_DIM);
   if (ui_button(UI_OK, 8, 416, 148, 44, "OK", false)) {
-    go(Page::Menu, true);
+    leave_setup(true);
   }
   if (ui_button(UI_BACK, 164, 416, 148, 44, "Zurueck", false)) {
-    go(Page::Menu, false);
+    leave_setup(false);
   }
 }
 
@@ -940,10 +1040,10 @@ void draw_fuell() {
     glasses[glass_index].type = (glasses[glass_index].type + 1) % 3;
   }
   if (ui_button(UI_OK, 8, 416, 148, 44, "OK", false)) {
-    go(Page::Menu, true);
+    leave_setup(true);
   }
   if (ui_button(UI_BACK, 164, 416, 148, 44, "Zurueck", false)) {
-    go(Page::Menu, false);
+    leave_setup(false);
   }
 }
 
@@ -966,10 +1066,10 @@ void draw_autoset() {
     pad_open(PadField::Kulanz, "Kulanz", kulanz, 0, 99, 0);
   }
   if (ui_button(UI_OK, 8, 416, 148, 44, "OK", false)) {
-    go(Page::Menu, true);
+    leave_setup(true);
   }
   if (ui_button(UI_BACK, 164, 416, 148, 44, "Zurueck", false)) {
-    go(Page::Menu, false);
+    leave_setup(false);
   }
 }
 
@@ -1002,10 +1102,10 @@ void draw_servo() {
   if (ui_button(UI_OK, 8, 416, 148, 44, "OK", false)) {
     livesetup = false;
     hw_servo_write(winkel_min);
-    go(Page::Menu, true);
+    leave_setup(true);
   }
   if (ui_button(UI_BACK, 164, 416, 148, 44, "Zurueck", false)) {
-    go(Page::Menu, false);
+    leave_setup(false);
   }
 }
 
@@ -1023,10 +1123,10 @@ void draw_param() {
   ui_text(8, 290, "die Liste. Der Wert bleibt", 1, COL_DIM);
   ui_text(8, 310, "fuer das OLED gespeichert.", 1, COL_DIM);
   if (ui_button(UI_OK, 8, 416, 148, 44, "OK", false)) {
-    go(Page::Menu, true);
+    leave_setup(true);
   }
   if (ui_button(UI_BACK, 164, 416, 148, 44, "Zurueck", false)) {
-    go(Page::Menu, false);
+    leave_setup(false);
   }
 }
 
@@ -1316,10 +1416,10 @@ void draw_net() {
     copy_fit(mqtt_topic, sizeof(mqtt_topic), draft_topic);
     mqtt_port = static_cast<uint16_t>(draft_port);
     net_from_settings();
-    go(Page::Menu, true);
+    leave_setup(true);
   }
   if (ui_button(UI_BACK, 164, 416, 148, 44, "Zurueck", false)) {
-    go(Page::Menu, false);
+    leave_setup(false);
   }
 }
 
@@ -1456,7 +1556,7 @@ void draw_charge_main() {
     }
   }
   if (ui_button(UI_BACK, 8, 416, 304, 44, "Zurueck", false)) {
-    go(Page::Menu, true);
+    leave_setup(true);
   }
 }
 
@@ -1579,7 +1679,7 @@ void draw_counter() {
         glasses[i].count = 0;
       }
       prefs_save();
-      go(Page::Menu, true);
+      leave_setup(true);
       return;
     }
   }
@@ -1591,7 +1691,7 @@ void draw_counter() {
     counter_step++;
   }
   if (ui_button(UI_BACK, 8, 416, 304, 44, "Zurueck", false)) {
-    go(Page::Menu, true);
+    leave_setup(true);
   }
 }
 
@@ -1608,11 +1708,11 @@ void draw_clear() {
     prefs_load();
     remember_edit();
     net_from_settings();
-    go(Page::Menu, false);
+    leave_setup(false);
     return;
   }
   if (ui_button(UI_BACK, 8, 360, 304, 48, "Zurueck", false)) {
-    go(Page::Menu, false);
+    leave_setup(false);
   }
 }
 
@@ -1770,6 +1870,18 @@ void app_loop() {
       break;
     case Page::Menu:
       draw_menu();
+      break;
+    case Page::MenuFill:
+      draw_menu_fill();
+      break;
+    case Page::MenuMachine:
+      draw_menu_machine();
+      break;
+    case Page::MenuDevice:
+      draw_menu_device();
+      break;
+    case Page::Update:
+      draw_update();
       break;
     case Page::Tara:
       draw_tara();

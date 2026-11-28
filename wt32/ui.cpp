@@ -263,7 +263,7 @@ void ui_progress(int x, int y, int w, int h, int filled, uint16_t track, uint16_
   }
 }
 
-bool ui_button(int id, int x, int y, int w, int h, const char* label, bool selected) {
+bool ui_button(int id, int x, int y, int w, int h, const char* label, bool selected, bool framed) {
   const bool click = released && armed == id && inside(x, y, w, h, px, py) && inside(x, y, w, h, rx, ry);
   if (pressed && inside(x, y, w, h, px, py) && armed == UI_NONE) {
     armed = id;
@@ -271,7 +271,7 @@ bool ui_button(int id, int x, int y, int w, int h, const char* label, bool selec
 
   auto& lcd = display_device();
   const bool held = armed == id && was_down;
-  const uint8_t state = static_cast<uint8_t>((selected ? 1 : 0) | (held ? 2 : 0));
+  const uint8_t state = static_cast<uint8_t>((selected ? 1 : 0) | (held ? 2 : 0) | (framed ? 4 : 0));
   if (!display_has_buffer()) {
     for (int i = 0; i < button_count; ++i) {
       if (buttons[i].id != id) {
@@ -320,6 +320,10 @@ bool ui_button(int id, int x, int y, int w, int h, const char* label, bool selec
   }
   lcd.setCursor(tx, y + (h - 16) / 2);
   lcd.print(label);
+  if (framed) {
+    lcd.drawRoundRect(x - 4, y - 4, w + 8, h + 8, 10, COL_TEXT);
+    lcd.drawRoundRect(x - 3, y - 3, w + 6, h + 6, 9, COL_TEXT);
+  }
   return click;
 }
 
