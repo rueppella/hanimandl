@@ -695,8 +695,8 @@ void draw_boot() {
   ui_text(16, 120, "WT32-SC01", 2, COL_AMBER);
   ui_text(16, 170, simulate_hw ? "Simulation an" : "Hardware an", 2, COL_TEXT);
   ui_text(16, 220, "Display und Touch sind echt.", 1, COL_DIM);
-  ui_text(16, 250, "Waage, Servo und Summer folgen", 1, COL_DIM);
-  ui_text(16, 270, "dem Schalter simulate_hw.", 1, COL_DIM);
+  ui_text(16, 250, simulate_hw ? "Keine Waage erkannt." : "Waage erkannt.", 1, COL_DIM);
+  ui_text(16, 270, "Menueschalter gilt bis Neustart.", 1, COL_DIM);
   ui_text(16, 320, "Tippen startet die Bedienung", 2, COL_TEXT);
   if (ui_tapped() || millis() - boot_ms > 2500) {
     go(Page::Hand, false);
@@ -1378,7 +1378,8 @@ void app_setup() {
   winkel = winkel_min;
   hw_servo_write(winkel);
   boot_ms = millis();
-  Serial.println(simulate_hw ? "HaniMandl WT32, simulate_hw an" : "HaniMandl WT32, simulate_hw aus");
+  Serial.println(simulate_hw ? "HaniMandl WT32, keine Waage, Simulation an"
+                             : "HaniMandl WT32, Waage erkannt, Simulation aus");
 }
 
 void app_loop() {

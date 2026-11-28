@@ -91,6 +91,35 @@ void beep_poll() {
   }
 }
 
+// Der HX711 haelt den Datenpin niedrig, sobald ein Messwert bereit ist.
+// Der Pull-up laesst einen offenen Pin hoch, damit er nicht wie "bereit" aussieht.
+// begin() darf erst danach laufen: ohne Chip wartet die Bibliothek sonst endlos.
+bool probe_scale() {
+  pinMode(PIN_HX711_SCK, OUTPUT);
+  digitalWrite(PIN_HX711_SCK, LOW);
+  pinMode(PIN_HX711_DT, INPUT_PULLUP);
+  const uint32_t start = millis();
+  while (static_cast<int32_t>(millis() - start) < 800) {
+    if (digitalRead(PIN_HX711_DT) == LOW) {
+      delay(2);
+      if (digitalRead(PIN_HX711_DT) == LOW) {
+        return true;
+      }
+    }
+    delay(5);
+  }
+  return false;
+}
+
+void attach_scale() {
+  scale_present = probe_scale();
+  if (!scale_present) {
+    return;
+  }
+  scale.begin(PIN_HX711_DT, PIN_HX711_SCK);
+  scale.power_up();
+}
+
 void attach_real() {
   pinMode(PIN_BUZZER, OUTPUT);
   digitalWrite(PIN_BUZZER, LOW);
@@ -102,11 +131,7 @@ void attach_real() {
   const int physical = QUETSCHHAHN_LINKS ? (180 - servo_angle) : servo_angle;
   servo.write(physical);
 
-  scale.begin(PIN_HX711_DT, PIN_HX711_SCK);
-  scale_present = scale.wait_ready_timeout(800);
-  if (scale_present) {
-    scale.power_up();
-  }
+  attach_scale();
 }
 
 void detach_real() {
@@ -123,6 +148,7 @@ void detach_real() {
 void hw_begin() {
   last_poll_ms = millis();
   servo_angle = valve_closed;
+  simulate_hw = !probe_scale();
   if (!simulate_hw) {
     attach_real();
   }

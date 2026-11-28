@@ -2,8 +2,8 @@
 
 #include <Arduino.h>
 
-// Nicht in den Preferences. Nach jedem Neustart wieder true,
-// solange Waage, Servo und Summer noch nicht angeschlossen sind.
+// Nicht in den Preferences. Beim Start aus, wenn die Waage antwortet,
+// sonst an. Der Menueschalter gilt nur bis zum naechsten Neustart.
 extern bool simulate_hw;
 
 void hw_begin();
