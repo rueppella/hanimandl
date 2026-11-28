@@ -19,7 +19,21 @@ enum UiId : int {
   UI_NEXT = 12,
   UI_RESET = 13,
   UI_SLIDER = 14,
-  UI_ROW = 100
+  UI_ROW = 100,
+  UI_PAD_0 = 220,
+  UI_PAD_1 = 221,
+  UI_PAD_2 = 222,
+  UI_PAD_3 = 223,
+  UI_PAD_4 = 224,
+  UI_PAD_5 = 225,
+  UI_PAD_6 = 226,
+  UI_PAD_7 = 227,
+  UI_PAD_8 = 228,
+  UI_PAD_9 = 229,
+  UI_PAD_SIGN = 230,
+  UI_PAD_BACK = 231,
+  UI_PAD_OK = 232,
+  UI_PAD_CANCEL = 233
 };
 
 void ui_begin_frame(uint32_t layout);

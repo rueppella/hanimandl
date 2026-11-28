@@ -86,61 +86,24 @@ struct Snap {
 } snap;
 
 bool livesetup = false;
-int edit_step = 25;
-int edit_for = -1;
 Preferences preferences;
 
+enum class PadField : uint8_t { None, Korrektur, Fuell, Toleranz, Kulanz, WinkelMin, WinkelFein, WinkelMax, Kali };
+
+struct PadState {
+  bool open;
+  bool allow_sign;
+  bool negative;
+  int min_value;
+  int max_value;
+  int aux;
+  PadField field;
+  char digits[6];
+  int length;
+  const char* title;
+} pad{};
+
 int iabs(int value) { return value < 0 ? -value : value; }
-
-int step2weight(int step) {
-  int sum = 0;
-  if (step > 210) {
-    sum += (step - 210) * 1000;
-    step = 210;
-  }
-  if (step > 200) {
-    sum += (step - 200) * 500;
-    step = 200;
-  }
-  if (step > 160) {
-    sum += (step - 160) * 100;
-    step = 160;
-  }
-  if (step > 140) {
-    sum += (step - 140) * 25;
-    step = 140;
-  }
-  if (step > 50) {
-    sum += (step - 50) * 5;
-    step = 50;
-  }
-  return sum + step;
-}
-
-int weight2step(int sum) {
-  int step = 0;
-  if (sum > 10000) {
-    step += (sum - 10000) / 1000;
-    sum = 10000;
-  }
-  if (sum > 5000) {
-    step += (sum - 5000) / 500;
-    sum = 5000;
-  }
-  if (sum > 1000) {
-    step += (sum - 1000) / 100;
-    sum = 1000;
-  }
-  if (sum > 500) {
-    step += (sum - 500) / 25;
-    sum = 500;
-  }
-  if (sum > 50) {
-    step += (sum - 50) / 5;
-    sum = 50;
-  }
-  return step + sum;
-}
 
 void buzz(uint8_t type) {
   if (buzzermode) {
@@ -284,7 +247,6 @@ void remember_edit() {
     snap.weights[i] = glasses[i].weight;
     snap.types[i] = glasses[i].type;
   }
-  edit_for = -1;
 }
 
 void restore_edit() {
@@ -312,6 +274,7 @@ bool setup_page(Page value) {
 }
 
 void go(Page next, bool commit) {
+  pad.open = false;
   if (setup_page(page)) {
     if (commit) {
       prefs_save();
@@ -501,6 +464,142 @@ void tick_auto(bool start, bool stop) {
   hw_servo_write(winkel);
 }
 
+void pad_digit(char digit) {
+  if (pad.length == 1 && pad.digits[0] == '0') {
+    pad.digits[0] = digit;
+    pad.digits[1] = '\0';
+    return;
+  }
+  if (pad.length >= 4) {
+    return;
+  }
+  pad.digits[pad.length++] = digit;
+  pad.digits[pad.length] = '\0';
+}
+
+void pad_open(PadField field, const char* title, int value, int min_value, int max_value, int aux) {
+  pad.open = true;
+  pad.field = field;
+  pad.title = title;
+  pad.min_value = min_value;
+  pad.max_value = max_value;
+  pad.aux = aux;
+  pad.allow_sign = min_value < 0;
+  pad.negative = value < 0;
+  const int mag = value < 0 ? -value : value;
+  snprintf(pad.digits, sizeof(pad.digits), "%d", mag);
+  pad.length = static_cast<int>(strlen(pad.digits));
+  ui_clear_capture();
+}
+
+int pad_parse() {
+  int mag = 0;
+  for (int i = 0; i < pad.length; ++i) {
+    mag = mag * 10 + (pad.digits[i] - '0');
+  }
+  if (pad.allow_sign && pad.negative) {
+    mag = -mag;
+  }
+  if (mag < pad.min_value) {
+    mag = pad.min_value;
+  }
+  if (mag > pad.max_value) {
+    mag = pad.max_value;
+  }
+  return mag;
+}
+
+void pad_apply(int value) {
+  switch (pad.field) {
+    case PadField::Korrektur:
+      korrektur = value;
+      break;
+    case PadField::Fuell:
+      if (pad.aux >= 0 && pad.aux < 5) {
+        glasses[pad.aux].weight = value;
+      }
+      break;
+    case PadField::Toleranz:
+      glastoleranz = value;
+      break;
+    case PadField::Kulanz:
+      kulanz = value;
+      break;
+    case PadField::WinkelMin:
+      winkel_min = value;
+      if (livesetup) {
+        hw_servo_write(winkel_min);
+      }
+      break;
+    case PadField::WinkelFein:
+      winkel_fein = value;
+      if (livesetup) {
+        hw_servo_write(winkel_fein);
+      }
+      break;
+    case PadField::WinkelMax:
+      winkel_max = value;
+      if (livesetup) {
+        hw_servo_write(winkel_max);
+      }
+      break;
+    case PadField::Kali:
+      kali_gewicht = value;
+      break;
+    case PadField::None:
+      break;
+  }
+  hw_valve_limits(winkel_min, winkel_max);
+}
+
+void draw_pad() {
+  ui_text(8, 78, pad.title, 2, COL_TEXT);
+  if (pad.length == 0) {
+    snprintf(line, sizeof(line), "%s", pad.allow_sign && pad.negative ? "-" : "0");
+  } else if (pad.allow_sign) {
+    snprintf(line, sizeof(line), "%s%s", pad.negative ? "-" : "+", pad.digits);
+  } else {
+    snprintf(line, sizeof(line), "%s", pad.digits);
+  }
+  ui_text(16, 108, line, 3, COL_AMBER);
+  snprintf(line, sizeof(line), "Bereich %d bis %d", pad.min_value, pad.max_value);
+  ui_text(8, 140, line, 1, COL_DIM);
+
+  const int x0 = 8;
+  const int bw = 96;
+  const int bh = 50;
+  const int gap = 8;
+  const int y0 = 158;
+  const char* labels[9] = {"1", "2", "3", "4", "5", "6", "7", "8", "9"};
+  for (int i = 0; i < 9; ++i) {
+    const int col = i % 3;
+    const int row = i / 3;
+    if (ui_button(UI_PAD_1 + i, x0 + col * (bw + gap), y0 + row * (bh + gap), bw, bh, labels[i], false)) {
+      pad_digit(labels[i][0]);
+    }
+  }
+  const int row3 = y0 + 3 * (bh + gap);
+  if (pad.allow_sign && ui_button(UI_PAD_SIGN, x0, row3, bw, bh, pad.negative ? "-" : "+", false)) {
+    pad.negative = !pad.negative;
+  }
+  if (ui_button(UI_PAD_0, x0 + (bw + gap), row3, bw, bh, "0", false)) {
+    pad_digit('0');
+  }
+  if (ui_button(UI_PAD_BACK, x0 + 2 * (bw + gap), row3, bw, bh, "<", false)) {
+    if (pad.length > 0) {
+      pad.digits[--pad.length] = '\0';
+    }
+  }
+  const int y_act = row3 + bh + gap;
+  if (ui_button(UI_PAD_CANCEL, 8, y_act, 148, bh, "Abbruch", false)) {
+    pad.open = false;
+  }
+  if (ui_button(UI_PAD_OK, 164, y_act, 148, bh, "OK", false)) {
+    pad_apply(pad_parse());
+    pad.open = false;
+  }
+}
+
 void draw_boot() {
   ui_text(16, 70, "HaniMandl", 3, COL_TEXT);
   ui_text(16, 120, "WT32-SC01", 2, COL_AMBER);
@@ -582,6 +681,10 @@ void draw_tara() {
 }
 
 void draw_cal() {
+  if (pad.open) {
+    draw_pad();
+    return;
+  }
   ui_text(8, 90, "Kalibrieren", 2, COL_TEXT);
   if (simulate_hw) {
     ui_text(8, 150, "Simulation,", 2, COL_AMBER);
@@ -598,10 +701,11 @@ void draw_cal() {
       }
     }
   } else {
+    ui_text(8, 150, "Gewicht aufstellen, dann OK.", 1, COL_DIM);
     snprintf(line, sizeof(line), "Eichgewicht %dg", kali_gewicht);
-    ui_text(8, 150, line, 2, COL_AMBER);
-    ui_text(8, 190, "Gewicht aufstellen, dann OK.", 1, COL_DIM);
-    ui_slider(UI_SLIDER, 8, 240, 304, 52, &kali_gewicht, 100, 2000, 10);
+    if (ui_button(UI_ROW, 8, 220, 304, 48, line, false)) {
+      pad_open(PadField::Kali, "Eichgewicht", kali_gewicht, 100, 2000, 0);
+    }
     if (ui_button(UI_OK, 8, 360, 304, 44, "OK", false)) {
       float next_factor = 0;
       long offset = 0;
@@ -620,12 +724,17 @@ void draw_cal() {
 }
 
 void draw_korrektur() {
+  if (pad.open) {
+    draw_pad();
+    return;
+  }
   ui_text(8, 90, "Korrektur", 2, COL_TEXT);
   snprintf(line, sizeof(line), "%d g", korrektur);
-  ui_text(24, 150, line, 4, COL_AMBER);
+  if (ui_button(UI_ROW, 8, 140, 304, 64, line, false)) {
+    pad_open(PadField::Korrektur, "Korrektur", korrektur, -90, 20, 0);
+  }
   snprintf(line, sizeof(line), "vorher: %d g", snap.korrektur);
   ui_text(8, 230, line, 2, COL_DIM);
-  ui_slider(UI_SLIDER, 8, 290, 304, 56, &korrektur, -90, 20, 1);
   if (ui_button(UI_OK, 8, 416, 148, 44, "OK", false)) {
     go(Page::Menu, true);
   }
@@ -635,24 +744,24 @@ void draw_korrektur() {
 }
 
 void draw_fuell() {
+  if (pad.open) {
+    draw_pad();
+    return;
+  }
   ui_text(8, 78, "Fuellmenge", 2, COL_TEXT);
   for (int i = 0; i < 5; ++i) {
     snprintf(line, sizeof(line), "%4dg %s", glasses[i].weight, kTypes[glasses[i].type]);
     if (ui_button(UI_ROW + i, 8, 112 + i * 36, 220, 34, line, i == glass_index)) {
-      glass_index = i;
-      edit_for = -1;
+      if (glass_index == i) {
+        pad_open(PadField::Fuell, "Fuellmenge", glasses[i].weight, 1, kMaxWeight, i);
+      } else {
+        glass_index = i;
+      }
     }
   }
   if (ui_button(UI_TYPE, 236, 112, 76, 34, "Typ", false)) {
     glasses[glass_index].type = (glasses[glass_index].type + 1) % 3;
   }
-  if (edit_for != glass_index) {
-    edit_step = weight2step(glasses[glass_index].weight);
-    edit_for = glass_index;
-  }
-  const int step_max = weight2step(kMaxWeight);
-  ui_slider(UI_SLIDER, 8, 300, 304, 48, &edit_step, 25, step_max, 1);
-  glasses[glass_index].weight = step2weight(edit_step);
   if (ui_button(UI_OK, 8, 416, 148, 44, "OK", false)) {
     go(Page::Menu, true);
   }
@@ -662,23 +771,22 @@ void draw_fuell() {
 }
 
 void draw_autoset() {
+  if (pad.open) {
+    draw_pad();
+    return;
+  }
   ui_text(8, 78, "Automatik", 2, COL_TEXT);
   snprintf(line, sizeof(line), "Glastoleranz %d g", glastoleranz);
-  if (ui_button(UI_ROW + 0, 8, 116, 304, 36, line, slider_field == 0)) {
-    slider_field = 0;
+  if (ui_button(UI_ROW + 0, 8, 140, 304, 44, line, false)) {
+    pad_open(PadField::Toleranz, "Glastoleranz", glastoleranz, 0, 99, 0);
   }
   snprintf(line, sizeof(line), "Autokorrektur %s", autokorrektur ? "ein" : "aus");
-  if (ui_button(UI_ROW + 1, 8, 156, 304, 36, line, slider_field == 1)) {
+  if (ui_button(UI_ROW + 1, 8, 196, 304, 44, line, false)) {
     autokorrektur = autokorrektur ? 0 : 1;
   }
   snprintf(line, sizeof(line), "Kulanz %d g", kulanz);
-  if (ui_button(UI_ROW + 2, 8, 196, 304, 36, line, slider_field == 2)) {
-    slider_field = 2;
-  }
-  if (slider_field == 0) {
-    ui_slider(UI_SLIDER, 8, 290, 304, 52, &glastoleranz, 0, 99, 1);
-  } else if (slider_field == 2) {
-    ui_slider(UI_SLIDER, 8, 290, 304, 52, &kulanz, 0, 99, 1);
+  if (ui_button(UI_ROW + 2, 8, 252, 304, 44, line, false)) {
+    pad_open(PadField::Kulanz, "Kulanz", kulanz, 0, 99, 0);
   }
   if (ui_button(UI_OK, 8, 416, 148, 44, "OK", false)) {
     go(Page::Menu, true);
@@ -689,42 +797,29 @@ void draw_autoset() {
 }
 
 void draw_servo() {
+  if (pad.open) {
+    draw_pad();
+    return;
+  }
   ui_text(8, 78, "Servowinkel", 2, COL_TEXT);
   snprintf(line, sizeof(line), "Livesetup %s", livesetup ? "ein" : "aus");
-  if (ui_button(UI_ROW + 0, 8, 116, 304, 36, line, slider_field == 0)) {
+  if (ui_button(UI_ROW + 0, 8, 116, 304, 36, line, false)) {
     livesetup = !livesetup;
-    slider_field = 0;
     if (!livesetup) {
       hw_servo_write(winkel_min);
     }
   }
   snprintf(line, sizeof(line), "Minimum %d", winkel_min);
-  if (ui_button(UI_ROW + 1, 8, 156, 304, 36, line, slider_field == 1)) {
-    slider_field = 1;
+  if (ui_button(UI_ROW + 1, 8, 160, 304, 36, line, false)) {
+    pad_open(PadField::WinkelMin, "Minimum", winkel_min, 0, winkel_fein, 0);
   }
   snprintf(line, sizeof(line), "Feindos. %d", winkel_fein);
-  if (ui_button(UI_ROW + 2, 8, 196, 304, 36, line, slider_field == 2)) {
-    slider_field = 2;
+  if (ui_button(UI_ROW + 2, 8, 204, 304, 36, line, false)) {
+    pad_open(PadField::WinkelFein, "Feindosierung", winkel_fein, winkel_min, winkel_max, 0);
   }
   snprintf(line, sizeof(line), "Maximum %d", winkel_max);
-  if (ui_button(UI_ROW + 3, 8, 236, 304, 36, line, slider_field == 3)) {
-    slider_field = 3;
-  }
-  if (slider_field == 1) {
-    ui_slider(UI_SLIDER, 8, 286, 304, 52, &winkel_min, 0, winkel_fein, 1);
-    if (livesetup) {
-      hw_servo_write(winkel_min);
-    }
-  } else if (slider_field == 2) {
-    ui_slider(UI_SLIDER, 8, 286, 304, 52, &winkel_fein, winkel_min, winkel_max, 1);
-    if (livesetup) {
-      hw_servo_write(winkel_fein);
-    }
-  } else if (slider_field == 3) {
-    ui_slider(UI_SLIDER, 8, 286, 304, 52, &winkel_max, winkel_fein, 180, 1);
-    if (livesetup) {
-      hw_servo_write(winkel_max);
-    }
+  if (ui_button(UI_ROW + 3, 8, 248, 304, 36, line, false)) {
+    pad_open(PadField::WinkelMax, "Maximum", winkel_max, winkel_fein, 180, 0);
   }
   hw_valve_limits(winkel_min, winkel_max);
   if (ui_button(UI_OK, 8, 416, 148, 44, "OK", false)) {
@@ -844,18 +939,11 @@ void draw_operate() {
     ui_text(8, 176, line, 2, COL_TEXT);
     ui_slider(UI_SLIDER, 8, 214, 304, 52, &oeffnung, 0, 100, 1);
   } else if (!servo_aktiv) {
-    snprintf(line, sizeof(line), "Korrektur %+d", korrektur);
-    if (ui_button(UI_ROW + 0, 8, 188, 304, 36, line, slider_field == 0)) {
-      slider_field = 0;
-    }
+    snprintf(line, sizeof(line), "Korrektur %+d g", korrektur);
+    ui_text(8, 188, line, 2, COL_DIM);
     snprintf(line, sizeof(line), "Glas %dg %s", glasses[glass_index].weight, kTypes[glasses[glass_index].type]);
-    if (ui_button(UI_ROW + 1, 8, 230, 304, 36, line, slider_field == 1)) {
-      slider_field = 1;
-    }
-    if (slider_field == 1) {
-      ui_slider(UI_SLIDER, 8, 284, 304, 48, &glass_index, 0, 4, 1);
-    } else {
-      ui_slider(UI_SLIDER, 8, 284, 304, 48, &korrektur, -90, 20, 1);
+    if (ui_button(UI_ROW, 8, 224, 304, 44, line, false)) {
+      glass_index = (glass_index + 1) % 5;
     }
   }
 
@@ -950,7 +1038,8 @@ void app_loop() {
   const uint32_t layout = (static_cast<uint32_t>(page) << 8) ^ (static_cast<uint32_t>(servo_aktiv) << 1) ^
                           (static_cast<uint32_t>(start_pending) << 2) ^ (static_cast<uint32_t>(slider_field) << 3) ^
                           (simulate_hw ? 1u << 6 : 0) ^ (static_cast<uint32_t>(auto_aktiv) << 7) ^
-                          (static_cast<uint32_t>(cal_step) << 12) ^ (static_cast<uint32_t>(counter_step) << 16);
+                          (static_cast<uint32_t>(cal_step) << 12) ^ (static_cast<uint32_t>(counter_step) << 16) ^
+                          (pad.open ? 1u << 20 : 0);
   ui_begin_frame(layout);
 
   if (page == Page::Boot) {
