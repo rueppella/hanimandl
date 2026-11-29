@@ -3,7 +3,7 @@
 #include <Arduino.h>
 
 // Laufende Fassung. Gezaehlt ab 1. Nur eine groessere Zahl auf dem Server wird angeboten.
-constexpr uint32_t kFirmwareVersion = 1;
+constexpr uint32_t kFirmwareVersion = 2;
 constexpr char kDevice[] = "wt32-sc01";
 
 // Leerer Text bedeutet die eingebaute Basisadresse.

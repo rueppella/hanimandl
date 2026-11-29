@@ -132,6 +132,7 @@ ClosedCharge closed_charges[kChargeMax] = {};
 int closed_count = 0;
 int closed_pick = -1;
 bool charge_full = false;
+char charge_note[20] = {};
 ChargeView charge_view = ChargeView::Main;
 
 enum class NetField : uint8_t { None, Ssid, Pass, Host, Topic };
@@ -516,6 +517,9 @@ void go(Page next, bool commit) {
   }
   if (next == Page::Net) {
     begin_net_draft();
+  }
+  if (next == Page::Charge) {
+    charge_note[0] = '\0';
   }
   page = next;
   ui_clear_capture();
@@ -1491,6 +1495,106 @@ int closed_pieces(const ClosedCharge& slot) {
   return sum;
 }
 
+void remove_closed_charge(int index) {
+  if (index < 0 || index >= closed_count) {
+    return;
+  }
+  for (int i = index; i < closed_count - 1; ++i) {
+    closed_charges[i] = closed_charges[i + 1];
+  }
+  --closed_count;
+  memset(&closed_charges[closed_count], 0, sizeof(ClosedCharge));
+  if (closed_pick == index) {
+    closed_pick = -1;
+  } else if (closed_pick > index) {
+    --closed_pick;
+  }
+  charge_full = false;
+}
+
+void set_charge_note(const char* text) {
+  copy_fit(charge_note, sizeof(charge_note), text);
+}
+
+bool charge_topic(char* dest, size_t size, const char* name) {
+  if (mqtt_topic[0] == '\0' || name == nullptr || name[0] == '\0') {
+    return false;
+  }
+  size_t len = strlen(mqtt_topic);
+  while (len > 0 && mqtt_topic[len - 1] == '/') {
+    --len;
+  }
+  const int wrote = snprintf(dest, size, "%.*s/Charge/%s", static_cast<int>(len), mqtt_topic, name);
+  return wrote > 0 && static_cast<size_t>(wrote) < size;
+}
+
+bool charge_payload(char* dest, size_t size, const ClosedCharge& slot) {
+  size_t used = 0;
+  int wrote = snprintf(dest, size, "[");
+  if (wrote < 0 || static_cast<size_t>(wrote) >= size) {
+    return false;
+  }
+  used = static_cast<size_t>(wrote);
+  for (int i = 0; i < 5; ++i) {
+    const int type_index = slot.type[i];
+    const char* type = type_index >= 0 && type_index <= 2 ? kTypes[type_index] : "?";
+    wrote = snprintf(dest + used, size - used, "%s{\"type\":\"%s\",\"size\":%d,\"count\":%d}", i == 0 ? "" : ",", type,
+                     static_cast<int>(slot.weight[i]), static_cast<int>(slot.count[i]));
+    if (wrote < 0 || static_cast<size_t>(wrote) >= size - used) {
+      return false;
+    }
+    used += static_cast<size_t>(wrote);
+  }
+  wrote = snprintf(dest + used, size - used, "]");
+  return wrote > 0 && static_cast<size_t>(wrote) < size - used;
+}
+
+// Retain bleibt vorerst an und kann spaeter abgeschaltet werden.
+constexpr bool kChargeRetain = true;
+
+bool send_closed_charge(int index) {
+  if (servo_aktiv != 0 || index < 0 || index >= closed_count) {
+    return false;
+  }
+  char topic[96];
+  char payload[320];
+  const ClosedCharge& slot = closed_charges[index];
+  if (!charge_topic(topic, sizeof(topic), slot.name) || !charge_payload(payload, sizeof(payload), slot)) {
+    return false;
+  }
+  const bool ok = net_publish(topic, payload, kChargeRetain);
+  Serial.printf("Charge %s %s\n", slot.name, ok ? "gesendet" : "nicht gesendet");
+  return ok;
+}
+
+void send_selected_closed() {
+  if (send_closed_charge(closed_pick)) {
+    remove_closed_charge(closed_pick);
+    set_charge_note("Gesendet");
+  } else {
+    set_charge_note("Nicht gesendet");
+  }
+}
+
+void send_all_closed() {
+  bool any = false;
+  bool failed = false;
+  for (int i = closed_count - 1; i >= 0; --i) {
+    if (send_closed_charge(i)) {
+      remove_closed_charge(i);
+      any = true;
+    } else {
+      failed = true;
+      break;
+    }
+  }
+  if (failed) {
+    set_charge_note("Nicht gesendet");
+  } else if (any) {
+    set_charge_note("Gesendet");
+  }
+}
+
 void draw_charge_keys() {
   ui_text(8, 70, "Chargenname", 2, COL_TEXT);
   if (name_len == 0) {
@@ -1544,6 +1648,9 @@ void draw_charge_main() {
     ui_text(8, 96, "keine Charge", 2, COL_ALERT);
   } else {
     ui_text(8, 96, charge_name, 2, COL_AMBER);
+  }
+  if (charge_note[0] != '\0') {
+    ui_text(170, 78, charge_note, 1, charge_note[0] == 'G' ? COL_OK : COL_ALERT);
   }
   if (charge_full) {
     ui_text(170, 100, "Liste voll", 1, COL_ALERT);
@@ -1609,7 +1716,18 @@ void draw_charge() {
     ui_text(8, 190, "Die Stueckzahlen werden", 1, COL_DIM);
     ui_text(8, 210, "festgehalten und geleert.", 1, COL_DIM);
     if (ui_button(UI_OK, 8, 280, 304, 48, "Abschliessen", false)) {
-      if (store_closed_charge()) {
+      const bool had_pieces = trip_total() > 0;
+      if (!had_pieces) {
+        clear_active_charge();
+        set_charge_note("");
+      } else if (store_closed_charge()) {
+        const int index = closed_count - 1;
+        if (send_closed_charge(index)) {
+          remove_closed_charge(index);
+          set_charge_note("Gesendet");
+        } else {
+          set_charge_note("Nicht gesendet");
+        }
         clear_active_charge();
         charge_full = false;
       } else {
@@ -1633,6 +1751,9 @@ void draw_charge() {
     }
   } else if (charge_view == ChargeView::List || charge_view == ChargeView::ListDelete) {
     ui_text(8, 68, "Abgeschlossen", 2, COL_TEXT);
+    if (charge_note[0] != '\0') {
+      ui_text(200, 78, charge_note, 1, charge_note[0] == 'G' ? COL_OK : COL_ALERT);
+    }
     if (closed_count == 0) {
       ui_text(8, 140, "Keine Eintraege", 2, COL_DIM);
     }
@@ -1658,10 +1779,25 @@ void draw_charge() {
         charge_view = ChargeView::List;
       }
     } else {
-      if (closed_pick >= 0 && ui_button(UI_RESET, 8, 372, 148, 36, "Loeschen", false)) {
+      int send_index = -1;
+      if (closed_pick >= 0 && closed_pick < closed_count) {
+        send_index = closed_pick;
+      } else if (closed_count == 1) {
+        send_index = 0;
+      }
+      const bool half = closed_count > 1 && send_index >= 0;
+      if (send_index >= 0 && ui_button(UI_OK, 8, 372, half ? 148 : 304, 36, "Senden", false)) {
+        closed_pick = send_index;
+        send_selected_closed();
+      }
+      if (closed_count > 1 &&
+          ui_button(UI_NEXT, half ? 164 : 8, 372, half ? 148 : 304, 36, half ? "Alle" : "Alle senden", false)) {
+        send_all_closed();
+      }
+      if (closed_pick >= 0 && ui_button(UI_RESET, 8, 416, 148, 44, "Loeschen", false)) {
         charge_view = ChargeView::ListDelete;
       }
-      if (ui_button(UI_BACK, 164, 372, 148, 36, "Zurueck", false)) {
+      if (ui_button(UI_BACK, closed_pick >= 0 ? 164 : 8, 416, closed_pick >= 0 ? 148 : 304, 44, "Zurueck", false)) {
         charge_view = ChargeView::Main;
       }
     }

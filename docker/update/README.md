@@ -113,7 +113,7 @@ Das Serverzertifikat muss den Namen oder die IP enthalten, die das Gerät in der
 
 ## Was das Gerät daraus macht
 
-Die Fassung in `wt32/` sucht selbst. Eingebaute Fassung ist `1`, Gerätetyp `wt32-sc01`, Basisadresse `https://192.168.1.238/hanimandl`. Eine andere Basisadresse liegt unter Update, Erweitert, und lässt sich dort auf den eingebauten Wert zurücksetzen. Der öffentliche Signierschlüssel steckt in der Fassung und muss zu dem Schlüssel passen, mit dem `manifest.json` signiert wurde.
+Die Fassung in `wt32/` sucht selbst. Eingebaute Fassung ist `2`, Gerätetyp `wt32-sc01`, Basisadresse `https://192.168.1.238/hanimandl`. Eine andere Basisadresse liegt unter Update, Erweitert, und lässt sich dort auf den eingebauten Wert zurücksetzen. Der öffentliche Signierschlüssel steckt in der Fassung und muss zu dem Schlüssel passen, mit dem `manifest.json` signiert wurde.
 
 1. Beim Start, wenn ein WLAN gespeichert ist, läuft die Suche ein paar Sekunden im Startbild. Ohne WLAN oder ohne erreichbaren Server gibt es keinen Hinweis und keinen Wartebildschirm.
 2. Die Uhr kommt per NTP. Ohne gültige Zeit scheitert TLS, weil das Zertifikat erst ab dem 28.11.2026 gilt.

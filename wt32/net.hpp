@@ -17,3 +17,7 @@ bool net_mqtt_connected();
 // Trennt nur den Broker, das WLAN bleibt. Vor TLS, damit der Speicher frei wird.
 void net_pause_mqtt();
 void net_ip_text(char* dest, size_t size);
+
+// Sendet eine Nachricht auf ein volles Topic. false, wenn keine Verbindung steht
+// oder der Broker den Versand nicht annimmt.
+bool net_publish(const char* topic, const char* payload, bool retained);

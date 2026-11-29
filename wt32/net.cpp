@@ -50,7 +50,7 @@ void start_wifi() {
   make_client_id();
   wifi_client.setConnectionTimeout(3000);
   mqtt.setSocketTimeout(3);
-  mqtt.setBufferSize(128);
+  mqtt.setBufferSize(512);
   mqtt.setKeepAlive(15);
   WiFi.persistent(false);
   WiFi.setAutoReconnect(true);
@@ -161,6 +161,16 @@ void net_pause_mqtt() {
   if (mqtt.connected()) {
     mqtt.disconnect();
   }
+}
+
+bool net_publish(const char* full_topic, const char* payload, bool retained) {
+  if (!mqtt.connected() || full_topic == nullptr || full_topic[0] == '\0' || payload == nullptr) {
+    return false;
+  }
+  if (!mqtt.setBufferSize(512)) {
+    return false;
+  }
+  return mqtt.publish(full_topic, payload, retained);
 }
 
 void net_ip_text(char* dest, size_t size) {
