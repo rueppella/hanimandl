@@ -14,4 +14,6 @@ void net_poll(bool allow_connect);
 bool net_wifi_started();
 bool net_wifi_connected();
 bool net_mqtt_connected();
+// Trennt nur den Broker, das WLAN bleibt. Vor TLS, damit der Speicher frei wird.
+void net_pause_mqtt();
 void net_ip_text(char* dest, size_t size);

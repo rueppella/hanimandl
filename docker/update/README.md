@@ -113,11 +113,12 @@ Das Serverzertifikat muss den Namen oder die IP enthalten, die das Gerät in der
 
 ## Was das Gerät daraus macht
 
-Die Fassung in `wt32/` hat diese Abrufe noch nicht. Der Vertrag dafür ist:
+Die Fassung in `wt32/` sucht selbst. Eingebaute Fassung ist `1`, Gerätetyp `wt32-sc01`, Basisadresse `https://192.168.1.238/hanimandl`. Eine andere Basisadresse liegt unter Update, Erweitert, und lässt sich dort auf den eingebauten Wert zurücksetzen. Der öffentliche Signierschlüssel steckt in der Fassung und muss zu dem Schlüssel passen, mit dem `manifest.json` signiert wurde.
 
-1. Nach dem WLAN kurz die Uhr per NTP stellen. Ohne gültige Zeit scheitert TLS, weil das Zertifikat erst ab 2026 gilt.
-2. `status` abrufen. Ohne `ok` gibt es keinen Hinweis.
-3. Versionsdatei und Signatur laden, Signatur und Typ prüfen.
-4. Nur bei höherer `version` die Firmware laden und die Prüfsumme vergleichen.
-5. Während die Klappe offen ist, passiert keiner dieser Schritte.
-6. Die Basisadresse kann unter Update, Erweitert, ersetzt und auf den eingebauten Wert zurückgesetzt werden. Der Gerätetyp bleibt `wt32-sc01`.
+1. Beim Start, wenn ein WLAN gespeichert ist, läuft die Suche ein paar Sekunden im Startbild. Ohne WLAN oder ohne erreichbaren Server gibt es keinen Hinweis und keinen Wartebildschirm.
+2. Die Uhr kommt per NTP. Ohne gültige Zeit scheitert TLS, weil das Zertifikat erst ab dem 28.11.2026 gilt.
+3. `status` muss `ok` sein. Dann Versionsdatei und Signatur. Signatur, Typ und eine höhere `version` müssen passen.
+4. Eine angebotene Fassung zeigt den Text aus der Versionsdatei. `allow_later` true lässt "Spaeter" zu, false bleibt auf dem Hinweis, bis das Update gelingt.
+5. Die Firmware geht in den inaktiven Slot. Erst Prüfsumme und gültiges Image schalten den Start um. Strom weg währenddessen lässt die bisherige Fassung stehen.
+6. Nach dem Neustart gilt die neue Fassung erst, wenn Anzeige, Speicher und geschlossene Klappe durch sind. Sonst startet die vorherige Fassung wieder.
+7. Während die Klappe offen ist, beginnt keine Suche und kein Download.

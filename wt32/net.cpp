@@ -157,6 +157,12 @@ bool net_wifi_connected() { return wifi_started && WiFi.status() == WL_CONNECTED
 
 bool net_mqtt_connected() { return mqtt.connected(); }
 
+void net_pause_mqtt() {
+  if (mqtt.connected()) {
+    mqtt.disconnect();
+  }
+}
+
 void net_ip_text(char* dest, size_t size) {
   if (!net_wifi_connected() || size == 0) {
     if (size > 0) {

@@ -9,12 +9,13 @@
 #include "hw.hpp"
 #include "net.hpp"
 #include "ui.hpp"
+#include "update.hpp"
 
 namespace {
 
 enum class Page {
-  Boot, Hand, Auto, Menu, MenuFill, MenuMachine, MenuDevice, Update, Tara, Cal, Korrektur, Fuell, AutoSet, Servo, Param,
-  Net, Charge, Counter, Trip, Clear
+  Boot, Hand, Auto, Menu, MenuFill, MenuMachine, MenuDevice, Update, UpdatePrompt, UpdateUrl, Tara, Cal, Korrektur,
+  Fuell, AutoSet, Servo, Param, Net, Charge, Counter, Trip, Clear
 };
 
 struct Glass {
@@ -140,6 +141,7 @@ constexpr int kSsidLen = 32;
 constexpr int kPassLen = 63;
 constexpr int kHostLen = 63;
 constexpr int kTopicLen = 63;
+constexpr int kUrlLen = 96;
 
 char wifi_ssid[kSsidLen + 1] = {};
 char wifi_pass[kPassLen + 1] = {};
@@ -158,6 +160,12 @@ NetKeys net_keys = NetKeys::Letters;
 bool net_upper = true;
 char net_edit[kPassLen + 1] = {};
 int net_len = 0;
+char url_edit[kUrlLen + 1] = {};
+int url_len = 0;
+bool url_keys = false;
+bool url_upper = false;
+bool url_symbols = false;
+bool url_bad = false;
 
 int iabs(int value) { return value < 0 ? -value : value; }
 
@@ -234,6 +242,7 @@ long make_checksum() {
     }
   }
   sum += text_sum(wifi_ssid) + text_sum(wifi_pass) + text_sum(mqtt_host) + text_sum(mqtt_topic) + mqtt_port;
+  sum += text_sum(update_saved_url());
   return sum;
 }
 
@@ -296,6 +305,8 @@ void prefs_load() {
   copy_fit(mqtt_topic, sizeof(mqtt_topic), stored_topic.c_str());
   const unsigned long stored_port = preferences.getUInt("mqtt_port", 1883);
   mqtt_port = stored_port >= 1 && stored_port <= 65535 ? static_cast<uint16_t>(stored_port) : 1883;
+  String stored_url = preferences.getString("upd_url", "");
+  update_set_saved_url(stored_url.c_str());
   preferences.end();
 
   if (glass_index < 0 || glass_index > 4) {
@@ -373,6 +384,7 @@ void prefs_save() {
   preferences.putString("mqtt_host", mqtt_host);
   preferences.putString("mqtt_topic", mqtt_topic);
   preferences.putUInt("mqtt_port", mqtt_port);
+  preferences.putString("upd_url", update_saved_url());
   preferences.end();
   checksum = next;
 }
@@ -426,7 +438,7 @@ void restore_edit() {
 
 bool menu_page(Page value) {
   return value == Page::Menu || value == Page::MenuFill || value == Page::MenuMachine || value == Page::MenuDevice ||
-         value == Page::Update;
+         value == Page::Update || value == Page::UpdatePrompt || value == Page::UpdateUrl;
 }
 
 bool setup_page(Page value) {
@@ -472,6 +484,9 @@ void go(Page next, bool commit) {
   net_field = NetField::None;
   net_keys = NetKeys::Letters;
   net_upper = true;
+  url_keys = false;
+  url_symbols = false;
+  url_bad = false;
   if (setup_page(page)) {
     if (commit) {
       prefs_save();
@@ -512,6 +527,12 @@ bool mode_bar() {
   const bool setup = ui_button(UI_MODE_SETUP, 6, 4, 100, 42, "Setup", page != Page::Hand && page != Page::Auto && page != Page::Boot);
   const bool automatik = ui_button(UI_MODE_AUTO, 110, 4, 100, 42, "Auto", page == Page::Auto);
   const bool hand = ui_button(UI_MODE_HAND, 214, 4, 100, 42, "Hand", page == Page::Hand);
+  if (page == Page::UpdatePrompt && update_forced()) {
+    return false;
+  }
+  if (page == Page::UpdatePrompt && (setup || automatik || hand)) {
+    update_dismiss();
+  }
   if (setup && page != Page::Menu) {
     go(Page::Menu, false);
     return true;
@@ -813,6 +834,15 @@ void draw_boot() {
   ui_text(16, 250, simulate_hw ? "Keine Waage erkannt." : "Waage erkannt.", 1, COL_DIM);
   ui_text(16, 270, "Menueschalter gilt bis Neustart.", 1, COL_DIM);
   ui_text(16, 320, "Tippen startet die Bedienung", 2, COL_TEXT);
+  const bool online = wifi_ssid[0] != '\0';
+  if (online && !update_settled() && !ui_tapped() && millis() - boot_ms < 8000) {
+    ui_text(16, 360, "Pruefe Update", 1, COL_DIM);
+    return;
+  }
+  if (update_wants_prompt()) {
+    go(Page::UpdatePrompt, false);
+    return;
+  }
   if (ui_tapped() || millis() - boot_ms > 2500) {
     go(Page::Hand, false);
   }
@@ -915,13 +945,6 @@ void draw_menu_device() {
     hw_valve_limits(winkel_min, winkel_max);
     hw_servo_write(winkel_min);
   }
-  if (ui_button(UI_BACK, 8, 416, 304, 44, "Zurueck", false)) {
-    go(Page::Menu, false);
-  }
-}
-
-void draw_update() {
-  ui_text(8, 90, "Update", 2, COL_TEXT);
   if (ui_button(UI_BACK, 8, 416, 304, 44, "Zurueck", false)) {
     go(Page::Menu, false);
   }
@@ -1811,6 +1834,183 @@ void draw_operate() {
   }
 }
 
+void show_wrap(const char* text, int y, int rows, int width, uint16_t color) {
+  if (text == nullptr || text[0] == '\0' || width < 1 || width > 36) {
+    return;
+  }
+  for (int row = 0; row < rows; ++row) {
+    const char* src = text + row * width;
+    if (src[0] == '\0') {
+      return;
+    }
+    char part[40];
+    snprintf(part, sizeof(part), "%.*s", width, src);
+    ui_text(8, y + row * 18, part, 1, color);
+  }
+}
+
+const char* offer_text() {
+  const char* msg = update_message();
+  return msg[0] != '\0' ? msg : "Neue Fassung.";
+}
+
+void url_push(char c) {
+  const bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == ':' || c == '/' ||
+                  c == '.' || c == '-' || c == '_';
+  if (!ok || url_len >= kUrlLen) {
+    return;
+  }
+  url_edit[url_len++] = c;
+  url_edit[url_len] = '\0';
+  url_bad = false;
+}
+
+void draw_url_keys() {
+  ui_text(8, 70, "Adresse", 2, COL_TEXT);
+  show_wrap(url_edit[0] != '\0' ? url_edit : "_", 100, 3, 32, COL_AMBER);
+  if (url_bad) {
+    ui_text(8, 160, "Adresse ungueltig.", 1, COL_ALERT);
+  }
+  bool erased = false;
+  if (!url_symbols) {
+    phone_chars(0, "QWERTZUIOP", 400, url_upper, url_push);
+    phone_chars(1, "ASDFGHJKL", 410, url_upper, url_push);
+    const int y = phone_y(2);
+    if (ui_button(450, kPhoneX, y, 44, kKeyH, "Aa", url_upper)) {
+      url_upper = !url_upper;
+    }
+    phone_chars_at(kPhoneX + 44 + kKeyGap, y, "YXCVBNM", 419, url_upper, url_push);
+    if (ui_button(451, kPhoneX + kPhoneRowW - 44, y, 44, kKeyH, "<", false)) {
+      erased = true;
+    }
+    if (phone_bottom(false, false, false, url_push, &erased)) {
+      url_symbols = true;
+    }
+  } else {
+    phone_chars(0, "1234567890", 430, true, url_push);
+    phone_symbols(":/.-_", url_push);
+    if (phone_bottom(true, false, true, url_push, &erased)) {
+      url_symbols = false;
+    }
+  }
+  if (erased && url_len > 0) {
+    url_edit[--url_len] = '\0';
+    url_bad = false;
+  }
+  if (ui_button(UI_PAD_CANCEL, 8, 416, 148, 44, "Abbruch", false)) {
+    url_keys = false;
+    url_bad = false;
+  }
+  if (ui_button(UI_PAD_OK, 164, 416, 148, 44, "OK", false)) {
+    if (update_save_url(url_edit)) {
+      prefs_save();
+      url_keys = false;
+      url_bad = false;
+    } else {
+      url_bad = true;
+    }
+  }
+}
+
+void draw_update_progress() {
+  ui_text(16, 90, "Update", 3, COL_TEXT);
+  show_wrap(offer_text(), 150, 2, 36, COL_TEXT);
+  const char* status = update_note();
+  if (status[0] != '\0') {
+    ui_text(16, 210, status, 2, COL_AMBER);
+  }
+  snprintf(line, sizeof(line), "%d %%", update_percent());
+  ui_text(16, 260, line, 3, COL_TEXT);
+  ui_progress(8, 320, 304, 22, update_progress_px(304), 0x2945, COL_OK);
+  ui_text(16, 370, "Bitte warten.", 2, COL_DIM);
+  update_progress_shown();
+}
+
+void draw_update() {
+  ui_text(8, 74, "Update", 2, COL_TEXT);
+  snprintf(line, sizeof(line), "%s   Fassung %lu", kDevice, static_cast<unsigned long>(kFirmwareVersion));
+  ui_text(8, 108, line, 1, COL_DIM);
+  const char* status = update_note();
+  if (status[0] != '\0') {
+    ui_text(8, 132, status, 1, update_failed() ? COL_ALERT : COL_DIM);
+  }
+  if (update_has_offer()) {
+    snprintf(line, sizeof(line), "Neu %s", update_version_name());
+    ui_text(8, 156, line, 2, COL_AMBER);
+    show_wrap(offer_text(), 184, 2, 36, COL_TEXT);
+  }
+  if (ui_button(UI_ROW, 8, 230, 304, 46, "Suchen", false) && update_view() != 1) {
+    update_request_check(wifi_ssid[0] != '\0');
+  }
+  if (update_has_offer() &&
+      ui_button(UI_ROW + 1, 8, 284, 304, 46, update_failed() ? "Erneut" : "Update starten", false)) {
+    close_valve();
+    update_request_install();
+  }
+  if (ui_button(UI_ROW + 2, 8, 338, 304, 46, "Erweitert", false)) {
+    go(Page::UpdateUrl, false);
+    return;
+  }
+  if (ui_button(UI_BACK, 8, 416, 304, 44, "Zurueck", false)) {
+    go(Page::Menu, false);
+  }
+}
+
+void draw_update_prompt() {
+  ui_text(8, 90, "Update", 2, COL_TEXT);
+  if (!update_has_offer()) {
+    if (ui_button(UI_BACK, 8, 416, 304, 44, "Zurueck", false)) {
+      go(Page::Hand, false);
+    }
+    return;
+  }
+  snprintf(line, sizeof(line), "Neu %s", update_version_name());
+  ui_text(8, 124, line, 2, COL_AMBER);
+  show_wrap(offer_text(), 170, 2, 36, COL_TEXT);
+  const char* status = update_note();
+  if (status[0] != '\0') {
+    ui_text(8, 220, status, 1, update_failed() ? COL_ALERT : COL_DIM);
+  }
+  if (ui_button(UI_OK, 8, 300, 304, 64, update_failed() ? "Erneut" : "Jetzt updaten", false)) {
+    close_valve();
+    update_request_install();
+  }
+  if (!update_forced() && ui_button(UI_BACK, 8, 378, 304, 52, "Spaeter", false)) {
+    update_dismiss();
+    go(Page::Hand, false);
+  }
+}
+
+void draw_update_url() {
+  if (url_keys) {
+    draw_url_keys();
+    return;
+  }
+  ui_text(8, 74, "Update-Adresse", 2, COL_TEXT);
+  ui_text(8, 112, update_url_is_custom() ? "Eigene Adresse" : "Standardadresse", 1, COL_DIM);
+  show_wrap(update_effective_url(), 140, 3, 32, COL_TEXT);
+  if (url_bad) {
+    ui_text(8, 196, "Adresse ungueltig.", 1, COL_ALERT);
+  }
+  if (ui_button(UI_ROW, 8, 220, 304, 52, "Aendern", false)) {
+    copy_fit(url_edit, sizeof(url_edit), update_effective_url());
+    url_len = static_cast<int>(strlen(url_edit));
+    url_keys = true;
+    url_upper = false;
+    url_symbols = false;
+    url_bad = false;
+    return;
+  }
+  if (ui_button(UI_RESET, 8, 286, 304, 52, "Standard", false)) {
+    update_reset_url();
+    prefs_save();
+    url_bad = false;
+  }
+  if (ui_button(UI_BACK, 8, 416, 304, 44, "Zurueck", false)) {
+    go(Page::Update, false);
+  }
+}
+
 }  // namespace
 
 void app_setup() {
@@ -1828,17 +2028,30 @@ void app_setup() {
   Serial.println(simulate_hw ? "HaniMandl WT32, keine Waage, Simulation an"
                              : "HaniMandl WT32, Waage erkannt, Simulation aus");
   net_from_settings();
+  update_confirm();
 }
 
 void app_loop() {
   hw_poll();
-  net_poll(servo_aktiv == 0);
+  update_boot(wifi_ssid[0] != '\0');
+  const bool dosing = servo_aktiv != 0;
+  if (!update_busy()) {
+    net_poll(!dosing);
+  }
+  update_tick(!dosing);
   static uint32_t next_draw = 0;
   const uint32_t now = millis();
   if (static_cast<int32_t>(now - next_draw) < 0) {
     return;
   }
   next_draw = now + 50;
+
+  if (!update_busy() && page != Page::UpdatePrompt && page != Page::Boot && update_wants_prompt()) {
+    const bool quiet = page == Page::Hand || page == Page::Auto || menu_page(page);
+    if (update_forced() || quiet) {
+      go(Page::UpdatePrompt, false);
+    }
+  }
 
   hw_valve_limits(winkel_min, winkel_max);
   absolute_g = hw_scale_grams(simulate_hw ? 1 : 2);
@@ -1848,8 +2061,16 @@ void app_loop() {
                           (static_cast<uint32_t>(cal_step) << 12) ^ (static_cast<uint32_t>(counter_step) << 16) ^
                           (pad.open ? 1u << 20 : 0) ^ (static_cast<uint32_t>(net_keys) << 21) ^
                           (name_digits ? 1u << 23 : 0) ^ (static_cast<uint32_t>(charge_view) << 24) ^
-                          (net_upper ? 1u << 27 : 0) ^ (static_cast<uint32_t>(net_field) << 28);
+                          (net_upper ? 1u << 27 : 0) ^ (static_cast<uint32_t>(net_field) << 28) ^
+                          (static_cast<uint32_t>(update_view()) * 0x9E3779B9u) ^ (url_keys ? 0x85EBCA6Bu : 0u) ^
+                          (url_symbols ? 0xC2B2AE35u : 0u) ^ (url_upper ? 0x165667B1u : 0u);
   ui_begin_frame(layout);
+
+  if (update_busy()) {
+    draw_update_progress();
+    ui_end_frame();
+    return;
+  }
 
   if (page == Page::Boot) {
     draw_boot();
@@ -1882,6 +2103,12 @@ void app_loop() {
       break;
     case Page::Update:
       draw_update();
+      break;
+    case Page::UpdatePrompt:
+      draw_update_prompt();
+      break;
+    case Page::UpdateUrl:
+      draw_update_url();
       break;
     case Page::Tara:
       draw_tara();
