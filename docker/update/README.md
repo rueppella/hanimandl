@@ -76,15 +76,28 @@ Es gibt keinen unverschlüsselten Port. Das Gerät folgt keinen Weiterleitungen.
 
 Die Signatur gilt für die gespeicherten Bytes der Versionsdatei. Nach dem Signieren darf die Datei nicht neu formatiert werden.
 
-## Signieren
+## Signieren und Prüfwerte
 
-Der Webserver nimmt keinen Schlüssel an. Der Signiercontainer liest eine Schlüsseldatei, schreibt die Signatur neben die Versionsdatei und beendet sich. Der Schlüssel wird als Pfad übergeben, nicht als Inhalt, damit er nicht in der Shell-Historie oder der Prozessliste steht. Er liegt nur lesbar in diesem einen Lauf und nicht unter `/hanimandl`, sonst würde nginx ihn mit ausliefern.
+Der Webserver nimmt keinen Schlüssel an. Derselbe Signiercontainer liefert zwei Hilfen: Größe und SHA-256 einer Firmwaredatei für die Versionsdatei, und das Signieren der Versionsdatei. Der Schlüssel wird als Pfad übergeben, nicht als Inhalt, damit er nicht in der Shell-Historie oder der Prozessliste steht. Er liegt nur lesbar in diesem einen Lauf und nicht unter `/hanimandl`, sonst würde nginx ihn mit ausliefern.
 
 Schlüssel einmalig erzeugen und den privaten Teil außerhalb des Firmware-Ordners aufbewahren:
 
 ```text
 docker compose run --rm --entrypoint openssl -v C:\Pfad\keys:/keys signer ecparam -name prime256v1 -genkey -noout -out /keys/sign.key
 docker compose run --rm --entrypoint openssl -v C:\Pfad\keys:/keys signer ec -in /keys/sign.key -pubout -out /keys/sign.pub
+```
+
+Größe und SHA-256 einer Firmwaredatei (zum Einfügen in `manifest.json`):
+
+```text
+docker compose run --rm signer hash --file /hanimandl/wt32-sc01/hanimandl-wt32-sc01-12.bin
+```
+
+Ausgabe zum Übernehmen:
+
+```text
+"size": 1115040,
+"sha256": "…"
 ```
 
 Eine Versionsdatei signieren:
@@ -113,7 +126,7 @@ Das Serverzertifikat muss den Namen oder die IP enthalten, die das Gerät in der
 
 ## Was das Gerät daraus macht
 
-Die Fassung in `wt32/` sucht selbst. Eingebaute Fassung ist `2`, Gerätetyp `wt32-sc01`, Basisadresse `https://192.168.1.238/hanimandl`. Eine andere Basisadresse liegt unter Update, Erweitert, und lässt sich dort auf den eingebauten Wert zurücksetzen. Der öffentliche Signierschlüssel steckt in der Fassung und muss zu dem Schlüssel passen, mit dem `manifest.json` signiert wurde.
+Die Fassung in `wt32/` sucht selbst. Eingebaute Fassung ist `3`, Gerätetyp `wt32-sc01`, Basisadresse `https://192.168.1.238/hanimandl`. Eine andere Basisadresse liegt unter Update, Erweitert, und lässt sich dort auf den eingebauten Wert zurücksetzen. Der öffentliche Signierschlüssel steckt in der Fassung und muss zu dem Schlüssel passen, mit dem `manifest.json` signiert wurde.
 
 1. Beim Start, wenn ein WLAN gespeichert ist, läuft die Suche ein paar Sekunden im Startbild. Ohne WLAN oder ohne erreichbaren Server gibt es keinen Hinweis und keinen Wartebildschirm.
 2. Die Uhr kommt per NTP. Ohne gültige Zeit scheitert TLS, weil das Zertifikat erst ab dem 28.11.2026 gilt.

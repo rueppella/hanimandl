@@ -3,7 +3,7 @@
 #include <Arduino.h>
 
 // Laufende Fassung. Gezaehlt ab 1. Nur eine groessere Zahl auf dem Server wird angeboten.
-constexpr uint32_t kFirmwareVersion = 2;
+constexpr uint32_t kFirmwareVersion = 3;
 constexpr char kDevice[] = "wt32-sc01";
 
 // Leerer Text bedeutet die eingebaute Basisadresse.
@@ -24,7 +24,11 @@ void update_dismiss();
 // Erst nach dem gezeichneten Wartebild den TLS-Aufbau starten.
 void update_progress_shown();
 // Neue Fassung behalten, nachdem Anzeige und geschlossene Klappe durch sind.
-void update_confirm();
+// true, wenn diese Boot-Fassung aus PENDING_VERIFY bestaetigt wurde.
+bool update_confirm();
+// Offene Status-Meldungen senden, sobald MQTT verbunden ist.
+void update_mqtt_tick();
+bool update_clock_ok();
 
 bool update_busy();
 bool update_settled();

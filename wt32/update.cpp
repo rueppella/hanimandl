@@ -66,6 +66,9 @@ bool connect_visible = false;
 bool ntp_on = false;
 bool hash_on = false;
 bool http_on = false;
+bool pending_complete = false;
+bool pending_error = false;
+char pending_error_text[48] = {};
 uint32_t deadline = 0;
 uint32_t got = 0;
 uint32_t last_data_ms = 0;
@@ -155,6 +158,78 @@ void start_ntp() {
 
 bool time_ok() { return time(nullptr) >= kCertNotBefore; }
 
+void publish_update_path(const char* suffix, const char* payload) {
+  if (!net_publish_path(suffix, payload)) {
+    Serial.printf("Update MQTT %s fehlgeschlagen\n", suffix);
+  }
+}
+
+void send_or_queue_error(const char* text) {
+  if (text == nullptr || text[0] == '\0' || strcmp(text, "Kein WLAN.") == 0) {
+    return;
+  }
+  char payload[64];
+  const int wrote = snprintf(payload, sizeof(payload), "{\"text\":\"%s\"}", text);
+  if (wrote <= 0 || static_cast<size_t>(wrote) >= sizeof(payload)) {
+    return;
+  }
+  if (net_mqtt_connected() && net_publish_path("Status/Update/Error", payload)) {
+    pending_error = false;
+    pending_error_text[0] = '\0';
+    return;
+  }
+  size_t i = 0;
+  while (text[i] != '\0' && i + 1 < sizeof(pending_error_text)) {
+    pending_error_text[i] = text[i];
+    ++i;
+  }
+  pending_error_text[i] = '\0';
+  pending_error = true;
+}
+
+void publish_start() {
+  char payload[96];
+  const int wrote =
+      snprintf(payload, sizeof(payload), "{\"version\":%lu,\"file\":\"%s\"}",
+               static_cast<unsigned long>(offer.version), offer.file);
+  if (wrote <= 0 || static_cast<size_t>(wrote) >= sizeof(payload)) {
+    return;
+  }
+  publish_update_path("Status/Update/Start", payload);
+}
+
+void publish_complete() {
+  char payload[64];
+  const int wrote = snprintf(payload, sizeof(payload), "{\"version\":%lu,\"device\":\"%s\"}",
+                             static_cast<unsigned long>(kFirmwareVersion), kDevice);
+  if (wrote <= 0 || static_cast<size_t>(wrote) >= sizeof(payload)) {
+    return;
+  }
+  if (net_publish_path("Status/Update/Complete", payload)) {
+    pending_complete = false;
+  } else {
+    Serial.println("Update MQTT Status/Update/Complete fehlgeschlagen");
+  }
+}
+
+void flush_pending_mqtt() {
+  if (!net_mqtt_connected()) {
+    return;
+  }
+  if (pending_error) {
+    char payload[64];
+    const int wrote = snprintf(payload, sizeof(payload), "{\"text\":\"%s\"}", pending_error_text);
+    if (wrote > 0 && static_cast<size_t>(wrote) < sizeof(payload) &&
+        net_publish_path("Status/Update/Error", payload)) {
+      pending_error = false;
+      pending_error_text[0] = '\0';
+    }
+  }
+  if (pending_complete) {
+    publish_complete();
+  }
+}
+
 void stop_transfer() {
   if (hash_on) {
     psa_hash_abort(&hasher);
@@ -182,6 +257,7 @@ void fail(const char* text, bool keep) {
   step = Step::Failed;
   settled = true;
   Serial.println(text);
+  send_or_queue_error(text);
 }
 
 bool http_read(const char* url, uint8_t* dest, size_t cap, size_t* out) {
@@ -586,6 +662,7 @@ bool start_download() {
   link.http.setTimeout(8000);
   link.http.setReuse(false);
   link.http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
+  publish_start();
   net_pause_mqtt();
   if (!link.http.begin(link.client, url)) {
     fail("Uebertragung fehlgeschlagen.", true);
@@ -806,18 +883,27 @@ void update_dismiss() {
   boot_offer = false;
 }
 
-void update_confirm() {
+bool update_confirm() {
   const esp_partition_t* running = esp_ota_get_running_partition();
   if (running == nullptr) {
-    return;
+    return false;
   }
   esp_ota_img_states_t state;
   if (esp_ota_get_state_partition(running, &state) != ESP_OK || state != ESP_OTA_IMG_PENDING_VERIFY) {
-    return;
+    return false;
   }
   const esp_err_t err = esp_ota_mark_app_valid_cancel_rollback();
-  Serial.println(err == ESP_OK ? "Fassung bestaetigt" : "Fassung nicht bestaetigt");
+  const bool ok = err == ESP_OK;
+  Serial.println(ok ? "Fassung bestaetigt" : "Fassung nicht bestaetigt");
+  if (ok) {
+    pending_complete = true;
+  }
+  return ok;
 }
+
+void update_mqtt_tick() { flush_pending_mqtt(); }
+
+bool update_clock_ok() { return time_ok(); }
 
 bool update_busy() { return step == Step::Connect || step == Step::Download; }
 

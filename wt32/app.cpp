@@ -2174,6 +2174,7 @@ void app_loop() {
   if (!update_busy()) {
     net_poll(!dosing);
   }
+  update_mqtt_tick();
   update_tick(!dosing);
   static uint32_t next_draw = 0;
   const uint32_t now = millis();
