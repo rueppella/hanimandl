@@ -3,6 +3,7 @@
 #include <Preferences.h>
 #include <stdio.h>
 #include <string.h>
+#include <math.h>
 
 #include "config.h"
 #include "display.hpp"
@@ -71,6 +72,84 @@ uint32_t start_ms = 0;
 uint32_t boot_ms = 0;
 int slider_field = 0;
 int cal_step = 0;
+struct CalWindow {
+  double sum = 0;
+  long low = 0, high = 0;
+  unsigned count = 0;
+};
+CalWindow cal_windows[3];
+CalWindow cal_current;
+unsigned cal_count = 0;
+uint32_t cal_window_ms = 0, cal_last_ms = 0;
+long cal_zero = 0;
+double cal_zero_drift = 0, cal_zero_range = 0;
+double cal_noise = 1;
+bool cal_noise_known = false;
+
+void cal_start(int step) {
+  cal_step = step;
+  cal_current = CalWindow{};
+  cal_count = 0;
+  cal_window_ms = cal_last_ms = millis();
+}
+
+// Three non-overlapping windows expose both noise and slow movement.
+bool cal_collect(double* mean, double* drift, double* range, float old_factor) {
+  long raw;
+  const uint32_t now = millis();
+  if (hw_scale_raw_ready(&raw)) {
+    cal_last_ms = now;
+    if (!cal_current.count) cal_current.low = cal_current.high = raw;
+    if (raw < cal_current.low) cal_current.low = raw;
+    if (raw > cal_current.high) cal_current.high = raw;
+    cal_current.sum += raw;
+    ++cal_current.count;
+  }
+  if (now - cal_last_ms >= 2000) {
+    cal_step = 4;
+    return false;
+  }
+  if (now - cal_window_ms < 1000) return false;
+  cal_window_ms = now;
+  if (cal_current.count < 5) {
+    cal_count = 0;
+    cal_current = CalWindow{};
+    return false;
+  }
+  if (cal_count == 3) {
+    cal_windows[0] = cal_windows[1];
+    cal_windows[1] = cal_windows[2];
+    cal_count = 2;
+  }
+  cal_windows[cal_count++] = cal_current;
+  cal_current = CalWindow{};
+  if (cal_count < 3) return false;
+  double low = cal_windows[0].sum / cal_windows[0].count;
+  double high = low, sum = 0;
+  unsigned count = 0;
+  *range = 0;
+  for (const auto& w : cal_windows) {
+    const double m = w.sum / w.count;
+    if (m < low) low = m;
+    if (m > high) high = m;
+    const double r = static_cast<double>(w.high) - w.low;
+    if (r > *range) *range = r;
+    sum += w.sum;
+    count += w.count;
+  }
+  *drift = high - low;
+  *mean = sum / count;
+  const double scale = fabs(static_cast<double>(old_factor));
+  if (scale > 0 && isfinite(scale)) {
+    return *drift <= 0.3 * scale && *range <= 2.0 * scale;
+  }
+  // First calibration: estimate noise once, then verify both points in grams.
+  if (cal_step == 1 && !cal_noise_known) {
+    cal_noise = fmax(1.0, *range);
+    cal_noise_known = true;
+  }
+  return *drift <= 0.15 * cal_noise && *range <= cal_noise;
+}
 int counter_step = 0;
 bool counter_trip = false;
 long checksum = 0;
@@ -996,13 +1075,43 @@ void draw_cal() {
     ui_text(8, 230, "Es wird nichts gespeichert.", 1, COL_DIM);
   } else if (!hw_scale_present()) {
     ui_text(8, 160, "Keine Waage.", 2, COL_TEXT);
+  } else if (cal_step == 1 || cal_step == 3) {
+    ui_text(8, 150, "Warte auf stabilen Messwert", 1, COL_TEXT);
+    double mean = 0, drift = 0, range = 0;
+    if (cal_collect(&mean, &drift, &range, faktor)) {
+      if (cal_step == 1) {
+        cal_zero = lround(mean);
+        cal_zero_drift = drift;
+        cal_zero_range = range;
+        cal_step = 2;
+      } else {
+        const double next = (mean - cal_zero) / kali_gewicht;
+        const double magnitude = fabs(next);
+        if (!isfinite(next) || magnitude == 0 ||
+            drift > 0.3 * magnitude || range > 2.0 * magnitude ||
+            cal_zero_drift > 0.3 * magnitude || cal_zero_range > 2.0 * magnitude) {
+          cal_step = 5;
+        } else {
+          faktor = static_cast<float>(next);
+          gewicht_leer = cal_zero;
+          hw_scale_apply(faktor, gewicht_leer);
+          leave_setup(true);
+          return;
+        }
+      }
+    }
+  } else if (cal_step >= 4) {
+    ui_text(8, 150, cal_step == 4 ? "Keine Messwerte." : "Messung nicht stabil.", 1, COL_AMBER);
+    if (ui_button(UI_OK, 8, 360, 304, 44, "Neu starten", false)) {
+      cal_step = 0;
+    }
   } else if (cal_step == 0) {
     ui_text(8, 150, "Waage leeren,", 2, COL_TEXT);
     ui_text(8, 182, "dann OK.", 2, COL_TEXT);
     if (ui_button(UI_OK, 8, 360, 304, 44, "OK", false)) {
-      if (hw_scale_tare()) {
-        cal_step = 1;
-      }
+      cal_noise = 1;
+      cal_noise_known = false;
+      cal_start(1);
     }
   } else {
     ui_text(8, 150, "Gewicht aufstellen, dann OK.", 1, COL_DIM);
@@ -1011,15 +1120,7 @@ void draw_cal() {
       pad_open(PadField::Kali, "Eichgewicht", kali_gewicht, 100, 2000, 0);
     }
     if (ui_button(UI_OK, 8, 360, 304, 44, "OK", false)) {
-      float next_factor = 0;
-      long offset = 0;
-      if (hw_scale_calibrate(kali_gewicht, &next_factor, &offset)) {
-        faktor = next_factor;
-        gewicht_leer = offset;
-        prefs_save();
-        leave_setup(true);
-        return;
-      }
+      cal_start(3);
     }
   }
   if (ui_button(UI_BACK, 8, 416, 304, 44, "Zurueck", false)) {
@@ -2191,7 +2292,9 @@ void app_loop() {
   }
 
   hw_valve_limits(winkel_min, winkel_max);
-  absolute_g = hw_scale_grams(simulate_hw ? 1 : 2);
+  if (page != Page::Cal) {
+    absolute_g = hw_scale_grams(simulate_hw ? 1 : 2);
+  }
   const uint32_t layout = (static_cast<uint32_t>(page) << 8) ^ (static_cast<uint32_t>(servo_aktiv) << 1) ^
                           (static_cast<uint32_t>(start_pending) << 2) ^ (static_cast<uint32_t>(slider_field) << 3) ^
                           (simulate_hw ? 1u << 6 : 0) ^ (static_cast<uint32_t>(auto_aktiv) << 7) ^

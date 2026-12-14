@@ -227,6 +227,12 @@ long hw_scale_grams(int samples) {
 
 bool hw_scale_present() { return simulate_hw || scale_present; }
 
+bool hw_scale_raw_ready(long* raw) {
+  if (!raw || simulate_hw || !scale_present || !scale.is_ready()) return false;
+  *raw = scale.read();
+  return true;
+}
+
 void hw_scale_apply(float factor, long offset) {
   if (simulate_hw || !scale_present || factor == 0.0f) {
     return;

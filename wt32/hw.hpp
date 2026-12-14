@@ -19,6 +19,7 @@ bool hw_buzzer_active();
 
 long hw_scale_grams(int samples);
 bool hw_scale_present();
+bool hw_scale_raw_ready(long* raw);
 void hw_scale_apply(float factor, long offset);
 bool hw_scale_tare();
 bool hw_scale_calibrate(int known_grams, float* factor, long* offset);
